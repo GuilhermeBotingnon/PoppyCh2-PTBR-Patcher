@@ -1,0 +1,44 @@
+# Nada que venha do jogo (ou seja derivado dele) entra neste repositorio.
+# --- formatos do jogo
+*.pak
+*.sig
+*.ucas
+*.utoc
+*.uasset
+*.uexp
+*.ubulk
+*.uptnl
+*.umap
+*.ufont
+*.locres
+*.locmeta
+*.mp4
+*.bk2
+*.ogg
+*.wav
+*.ttf
+*.otf
+# --- binarios e downloads
+*.exe
+*.dll
+*.zip
+# --- chaves: a chave e lida do executavel do usuario em tempo de execucao e nunca e gravada
+key.txt
+*.key
+# --- pastas de trabalho, saida e backup
+work/
+out/
+stage/
+build/
+dist/
+tmp/
+temp/
+PTBR_Backup/
+Movies_EN/
+build_report.json
+ptbr_install.json
+# --- Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

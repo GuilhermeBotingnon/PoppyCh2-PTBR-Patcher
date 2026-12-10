@@ -1,0 +1,105 @@
+{
+ "_comment": "Edicoes aplicadas ao Game.locres em portugues do build 2024 do proprio usuario. 'key' e 'source_hash' sao identificadores (a chave do texto e o CRC do texto-fonte, usados so para conferir que a chave ainda e a mesma). 'text' sao rotulos curtos escritos por nos; 'find'/'replace' alteram um trecho do texto que ja esta no arquivo do usuario. Nenhum texto do jogo esta neste arquivo.",
+ "namespace": "",
+ "expected_keys": 211,
+ "edits": [
+  {
+   "key": "2D86784A4E8330A79DA5BC9ED7F7236A",
+   "source_hash": "CBAD810B",
+   "text": "Avançado",
+   "note": "rotulo curto do botao de opcoes avancadas"
+  },
+  {
+   "key": "7A5D13CF48A829BB265080807C1D0161",
+   "source_hash": "AC4BA25D",
+   "text": "Ajuste automático",
+   "note": "rotulo curto do botao de ajuste automatico"
+  },
+  {
+   "key": "55F20B234F9E91DBDEA42FA204DC703E",
+   "source_hash": "BA505440",
+   "text": "FOV",
+   "note": "sigla, cabe na linha"
+  },
+  {
+   "key": "A8A8CA7B4E6E698C1D341483362AD00C",
+   "source_hash": "77585372",
+   "text": "Limite de FPS",
+   "note": "rotulo curto do limite de quadros"
+  },
+  {
+   "key": "DFEBCCB94876E9144611E89FE25106A3",
+   "source_hash": "C35AC525",
+   "text": "Segure um botão para pular",
+   "note": "o texto-fonte pede para segurar o botao"
+  },
+  {
+   "key": "66052239441BE1AA59A1F7BFF40608BD",
+   "source_hash": "60BA4764",
+   "text": "CARREGAR",
+   "note": "rotulo curto (menu em maiusculas)"
+  },
+  {
+   "key": "2488D2EE4793C4234693E4BE1E8E5716",
+   "source_hash": "83A4F7F7",
+   "find": " PONTO",
+   "replace": " \r\nPONTO",
+   "note": "acrescenta a quebra de linha que o texto-fonte tem"
+  },
+  {
+   "key": "AED26F7348EDC5BE0D7CDB9A279D69A2",
+   "source_hash": "D314D1FC",
+   "text": "Carregar",
+   "note": "rotulo curto"
+  },
+  {
+   "key": "FE733C3B459F6028370247B18827FA62",
+   "source_hash": "D314D1FC",
+   "text": "Carregar",
+   "note": "rotulo curto"
+  },
+  {
+   "key": "7238EE23487522D2752085BD88F580B6",
+   "source_hash": "702B79EC",
+   "text": "MENU",
+   "note": "rotulo curto (menu em maiusculas)"
+  },
+  {
+   "key": "EC6B82C3416FC8C864687E821C51E813",
+   "source_hash": "C385EF74",
+   "text": "Menu",
+   "note": "rotulo curto"
+  },
+  {
+   "key": "4E42674E4991AD25E27807BCBE48D6A1",
+   "source_hash": "A9E1CAB9",
+   "text": "OPÇÕES",
+   "note": "rotulo curto (menu em maiusculas)"
+  },
+  {
+   "key": "943B78D247151DCD04CD55BCA7B562B1",
+   "source_hash": "4487CC1B",
+   "text": "Escala de resolução",
+   "note": "termo usual para esta opcao de video"
+  },
+  {
+   "key": "1D31E38F4B2AAA589EBF33AE50AD3D6D",
+   "source_hash": "2D3EAA85",
+   "text": "Opções",
+   "note": "rotulo curto"
+  },
+  {
+   "key": "FD3A1D9D4C46C2A6DAF662B027030DE0",
+   "source_hash": "2D3EAA85",
+   "text": "Opções",
+   "note": "rotulo curto"
+  },
+  {
+   "key": "AF29E51947088CE07380D28D86EB2263",
+   "source_hash": "4F9543F6",
+   "find": "contorle",
+   "replace": "controle",
+   "note": "corrige erro de digitacao do arquivo oficial"
+  }
+ ]
+}

@@ -1,0 +1,7 @@
+# Dependencias do patcher (Python 3.10 ou mais novo).
+# O instalar.ps1 instala com:  python -m pip install -r requirements.txt
+# Testado no Windows 64 bits com Python 3.11 (pycryptodome 4.7.0, fonttools 4.69.1, skia-pathops 0.9.2)
+# e Python 3.14 (pycryptodome 3.23.0, fonttools 4.66.1, skia-pathops 0.9.2): mesmo pak, byte a byte.
+pycryptodome>=3.15    # AES-256: abre os paks do proprio usuario
+fonttools>=4.40       # le e grava a fonte TrueType (.ufont)
+skia-pathops>=0.8     # uniao de contornos ao montar o "c" com cedilha
