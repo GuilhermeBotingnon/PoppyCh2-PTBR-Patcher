@@ -71,13 +71,22 @@ class GameRunning(InstallError):
         super().__init__(f"O jogo ({GAME_PROCESS}) está aberto. Feche o jogo e tente de novo.")
 
 
+class UE4SSFailed(InstallError):
+    """So o passo opcional (UE4SS + lanterna) falhou: o pak, os videos e o registro ja estao instalados."""
+
+
 class Reporter:
     """Para onde vao as mensagens e o progresso. `log(kind, text)` com kind em
-    'step' | 'info' | 'note' | 'ok' | 'error'; `progress(fracao 0..1)`."""
+    'step' | 'info' | 'note' | 'ok' | 'error'; `progress(fracao 0..1)`; `status(texto)` e a
+    frase curta do que esta sendo feito agora (para mostrar junto da barra de progresso)."""
 
-    def __init__(self, log=None, progress=None):
+    def __init__(self, log=None, progress=None, status=None):
         self._log = log or (lambda kind, text: None)
         self._progress = progress or (lambda fraction: None)
+        self._status = status or (lambda text: None)
+
+    def status(self, text):
+        self._status(str(text))
 
     def step(self, text):
         self._log("step", text)
@@ -652,6 +661,7 @@ def get_ue4ss_zip(work, given, out: Reporter) -> str:
         zip_path = os.path.abspath(given)
     else:
         zip_path = os.path.join(work, "UE4SS_v4.0.0.zip")
+        out.status("Baixando o UE4SS v4.0.0 do GitHub oficial…")
         out.info(f"baixando {UE4SS_URL}")
         _download(UE4SS_URL, zip_path)
     digest = sha256_file(zip_path)
@@ -684,6 +694,7 @@ def _install_ue4ss(win64, work, ue4ss_zip, state: dict, out: Reporter) -> None:
         state["installed_by_us"] = True
         present, mods = ue4ss_layout(win64)
         out.info(f"UE4SS instalado em: {win64} (dwmapi.dll + pasta ue4ss)")
+    out.status("Instalando a lanterna (PTFlashlight)…")
     mod_src = os.path.join(str(resource_dir()), "mods", MOD_NAME)
     lua = os.path.join(mod_src, "Scripts", "main.lua")
     if not os.path.isfile(lua):
@@ -702,20 +713,38 @@ def _install_ue4ss(win64, work, ue4ss_zip, state: dict, out: Reporter) -> None:
 
 
 # ----------------------------------------------------------------------------- instalar
+# Etapas do pipeline (pipeline.build chama progress(etapa, feito, total)): onde cada uma comeca e
+# termina dentro da parte "gerar o pak" da barra, e a frase mostrada. As fatias seguem o tempo
+# medido de cada etapa.
+_BUILD_STAGES = {
+    "key": (0.00, 0.18, "Extraindo a chave dos seus arquivos…"),
+    "waves": (0.18, 0.40, "Gerando vozes {done}/{total}…"),
+    "subtitles": (0.40, 0.46, "Gravando legendas {done}/{total}…"),
+    "text": (0.46, 0.47, "Traduzindo menus e textos…"),
+    "font": (0.47, 0.57, "Montando as fontes com acentos…"),
+    "stage": (0.57, 0.63, "Preparando arquivos {done}/{total}…"),
+    "pak": (0.63, 0.94, "Empacotando o mod {done}/{total}…"),
+    "verify": (0.94, 1.00, "Conferindo o pak {done}/{total}…"),
+}
+
+
 def _build_pak(game_root, depot_root, build_out, subtitles, out: Reporter, lo: float, hi: float) -> None:
-    """Gera o pak com o pipeline; o progresso anda entre `lo` e `hi` a cada etapa [n/6]."""
+    """Gera o pak com o pipeline; o progresso anda entre `lo` e `hi` conforme as etapas do pipeline."""
     from . import keyfinder, pipeline, uepak
     from .soundwave import PatchError
 
     def log(message):
-        text = str(message)
-        m = re.match(r"\[(\d+)/(\d+)\]", text)
-        if m:
-            out.progress(lo + (hi - lo) * (int(m.group(1)) - 1) / int(m.group(2)))
-        out.info(text)
+        out.info(str(message))
+
+    def progress(stage, done, total):
+        start, end, text = _BUILD_STAGES.get(stage, (0.0, 1.0, ""))
+        part = start + (end - start) * (done / total if total else 1.0)
+        out.progress(lo + (hi - lo) * part)
+        if text:
+            out.status(text.format(done=done, total=total))
 
     try:
-        pipeline.build(game_root, depot_root, build_out, log=log, subtitles=subtitles)
+        pipeline.build(game_root, depot_root, build_out, log=log, subtitles=subtitles, progress=progress)
     except (PatchError, uepak.PakError, keyfinder.KeyNotFound) as exc:
         raise InstallError(f"A geração do mod falhou: {exc}") from exc
     except OSError as exc:
@@ -725,15 +754,16 @@ def _build_pak(game_root, depot_root, build_out, subtitles, out: Reporter, lo: f
 
 def install(game_path=None, depot_path=None, *, subtitles=True, ue4ss=False, ue4ss_zip=None,
             backup_dir=None, engine_ini=None, target_root=None, dry_run=False, out_dir=None,
-            log=None, progress=None) -> dict:
+            log=None, progress=None, status=None) -> dict:
     """Gera e instala o mod. Devolve {'pak_sha256', 'warnings', 'ue4ss', 'dry_run', ...}.
     Levanta InstallError (GameRunning se o jogo estiver aberto)."""
-    out = Reporter(log, progress)
+    out = Reporter(log, progress, status)
     out.progress(0.0)
     if dry_run:
         out.note("SIMULAÇÃO: nada será alterado na pasta do jogo.")
 
     # ---- 1. caminhos
+    out.status("Procurando o jogo e a versão dublada…")
     out.step("Localizando o jogo e o depot de 2024")
     game_ch2 = _find_ch2(game_path, game_candidates(), STEAM_PAK_REL, "A pasta do jogo (Steam)",
                          rf"Exemplo: D:\SteamLibrary\steamapps\common\{GAME_FOLDER}")
@@ -844,6 +874,7 @@ def install(game_path=None, depot_path=None, *, subtitles=True, ue4ss=False, ue4
         old_ue = _prop(old, "ue4ss", None)
 
         # ---- 5. pak
+        out.status("Instalando o pak na pasta do jogo…")
         out.step("Instalando o pak")
         pak_dst = os.path.join(paks_dir, PAK_NAME)
         copy_file_safe(pak_src, pak_dst)
@@ -857,7 +888,8 @@ def install(game_path=None, depot_path=None, *, subtitles=True, ue4ss=False, ue4
         added = []
         total_bytes = sum(os.path.getsize(source) for source, _ in plan) or 1
         done_bytes = 0
-        for source, name in plan:
+        for index, (source, name) in enumerate(plan, 1):
+            out.status(f"Copiando vídeos {index}/{len(plan)}: {name}")
             target = os.path.join(movies_dir, name)
             bak = os.path.join(backup_movies, name)
             if same_file(source, target):
@@ -877,6 +909,7 @@ def install(game_path=None, depot_path=None, *, subtitles=True, ue4ss=False, ue4
             out.progress(0.50 + 0.40 * done_bytes / total_bytes)
 
         # ---- 7. Engine.ini: liga a fonte das legendas (o asset esta no pak)
+        out.status("Ajustando a fonte das legendas (Engine.ini)…")
         out.step("Fonte das legendas (Engine.ini)")
         old_ini = _prop(old, "engine_ini", None)
         ini_state = {"path": engine_ini_path, "backup": "", "file_created": False, "previous_value": ""}
@@ -915,6 +948,7 @@ def install(game_path=None, depot_path=None, *, subtitles=True, ue4ss=False, ue4
         }
         ue_error = None
         if ue4ss:
+            out.status("Instalando o UE4SS + lanterna…")
             out.step("UE4SS v4.0.0 + lanterna (PTFlashlight)")
             try:
                 _install_ue4ss(win64_dir, work, ue4ss_zip, ue_state, out)
@@ -923,6 +957,7 @@ def install(game_path=None, depot_path=None, *, subtitles=True, ue4ss=False, ue4
         out.progress(0.98)
 
         # ---- 9. registro da instalacao (usado para desinstalar)
+        out.status("Gravando o registro da instalação…")
         manifest = {
             "version": 1,
             "installed_at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -937,10 +972,11 @@ def install(game_path=None, depot_path=None, *, subtitles=True, ue4ss=False, ue4
         _write_text_no_bom(manifest_path, json.dumps(manifest, indent=4))
         result.update(ue4ss=bool(ue_state["mod_installed"]), backup_movies=backup_movies, manifest=manifest_path)
         if ue_error is not None:
-            raise InstallError("A dublagem e os textos em PT-BR foram instalados, mas o UE4SS + lanterna não: "
-                               f"{ue_error}") from ue_error
+            raise UE4SSFailed("A dublagem e os textos em PT-BR foram instalados, mas o UE4SS + lanterna não: "
+                              f"{ue_error}") from ue_error
 
         out.progress(1.0)
+        out.status("Instalação concluída.")
         out.ok("Instalação concluída, com aviso (veja acima)." if result["warnings"] else "Instalação concluída.")
         out.info("")
         out.info("FALTA UM PASSO (uma vez só): na Steam, clique com o botão direito em Poppy Playtime >")
@@ -957,10 +993,11 @@ def install(game_path=None, depot_path=None, *, subtitles=True, ue4ss=False, ue4
 
 # ----------------------------------------------------------------------------- desinstalar
 def uninstall(game_path=None, *, backup_dir=None, engine_ini=None, target_root=None,
-              keep_backup=False, keep_ue4ss=False, log=None, progress=None) -> dict:
+              keep_backup=False, keep_ue4ss=False, log=None, progress=None, status=None) -> dict:
     """Desfaz a instalacao. Nao precisa do depot. Devolve {'warnings': n}."""
-    out = Reporter(log, progress)
+    out = Reporter(log, progress, status)
     out.progress(0.0)
+    out.status("Procurando o jogo…")
 
     # ---- 1. pasta do jogo
     default_ini = default_engine_ini()
@@ -997,6 +1034,7 @@ def uninstall(game_path=None, *, backup_dir=None, engine_ini=None, target_root=N
     warnings = 0
 
     # ---- 3. pak
+    out.status("Removendo o pak do mod…")
     out.step("Pak")
     pak = os.path.join(paks_dir, PAK_NAME)
     if os.path.isfile(pak):
@@ -1013,6 +1051,7 @@ def uninstall(game_path=None, *, backup_dir=None, engine_ini=None, target_root=N
     if os.path.isdir(backup_movies):
         names = _mp4_files(backup_movies)
         for i, name in enumerate(names):
+            out.status(f"Restaurando vídeos {i + 1}/{len(names)}: {name}")
             source = os.path.join(backup_movies, name)
             copy_file_safe(source, os.path.join(movies_dir, name))
             restored.append(name)
@@ -1036,6 +1075,7 @@ def uninstall(game_path=None, *, backup_dir=None, engine_ini=None, target_root=N
     out.progress(0.82)
 
     # ---- 5. Engine.ini: sai so a linha da fonte das legendas (o jogo pode ter mudado o resto desde a instalacao)
+    out.status("Desfazendo o ajuste do Engine.ini…")
     out.step("Fonte das legendas (Engine.ini)")
     ini_info = _prop(manifest, "engine_ini", None)
     ini_path = str(_prop(ini_info, "path", ""))
@@ -1064,6 +1104,7 @@ def uninstall(game_path=None, *, backup_dir=None, engine_ini=None, target_root=N
     if keep_ue4ss:
         out.step("UE4SS: mantido")
     else:
+        out.status("Removendo a lanterna e o UE4SS…")
         out.step("UE4SS / lanterna")
         ue = _prop(manifest, "ue4ss", None)
         by_us = bool(_prop(ue, "installed_by_us", False))
@@ -1110,6 +1151,7 @@ def uninstall(game_path=None, *, backup_dir=None, engine_ini=None, target_root=N
         _remove_dir_if_empty(backup_dir)
 
     out.progress(1.0)
+    out.status("Desinstalação concluída.")
     out.ok("Desinstalação concluída, com aviso (veja acima)." if warnings else "Desinstalação concluída.")
     out.info(f"Lembre de tirar  {CULTURE_OPTION}  das opções de inicialização do jogo na Steam.")
     return {"warnings": warnings}

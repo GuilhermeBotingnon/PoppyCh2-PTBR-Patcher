@@ -761,9 +761,10 @@ def _store_test(out: BinaryIO, src: Path, compress: bool, key: bytes | None) -> 
 
 def write_pak(out_path: str | os.PathLike, files: list[tuple[str, Path]], mount: str, *,
               path_hash_seed: int | None = None, pruned_index: str = "full",
-              _test_compress: bool = False, _test_key: bytes | None = None) -> dict:
+              _test_compress: bool = False, _test_key: bytes | None = None, progress=None) -> dict:
     """Write a v11 pak. Public use: unencrypted + uncompressed (the `_test_*`
-    arguments exist only for the selftest of the reader)."""
+    arguments exist only for the selftest of the reader).
+    `progress(done, total)`, if given, is called after each file is stored (progress bars only)."""
     mount = mount.replace("\\", "/")
     if not mount.endswith("/"):
         mount += "/"
@@ -792,6 +793,8 @@ def write_pak(out_path: str | os.PathLike, files: list[tuple[str, Path]], mount:
             for rel, src in files:
                 e = _store_test(out, src, _test_compress, key) if testing else _store_plain(out, src)
                 entries.append((rel, e))
+                if progress is not None:
+                    progress(len(entries), len(files))
 
             index_offset = out.tell()
             encoded = bytearray()
@@ -859,14 +862,14 @@ def write_pak(out_path: str | os.PathLike, files: list[tuple[str, Path]], mount:
             "size": total, "mount": mount, "path_hash_seed": path_hash_seed}
 
 
-def create_pak(srcdir: str, outpak: str, mount: str, pruned_index: str = "full") -> dict:
+def create_pak(srcdir: str, outpak: str, mount: str, pruned_index: str = "full", progress=None) -> dict:
     src = Path(srcdir)
     if not src.is_dir():
         raise PakError(f"source directory not found: {srcdir}")
     files = _collect_files(src, Path(outpak).resolve())
     if not files:
         raise PakError(f"no files under {srcdir}")
-    return write_pak(outpak, files, mount, pruned_index=pruned_index)
+    return write_pak(outpak, files, mount, pruned_index=pruned_index, progress=progress)
 
 
 # --------------------------------------------------------------------------

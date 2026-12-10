@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img">
+  <title>PT-BR Patcher</title>
+  <path d="M62 14h132a50 50 0 0 1 50 50v84a50 50 0 0 1-50 50h-66l-70 48 14-48H62a50 50 0 0 1-50-50V64a50 50 0 0 1 50-50z" fill="#1fae68" stroke="#1fae68" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M128 54l88 52-88 52-88-52z" fill="#ffd23f" stroke="#ffd23f" stroke-width="12" stroke-linejoin="round"/>
+  <circle cx="128" cy="106" r="38" fill="#14213d"/>
+</svg>

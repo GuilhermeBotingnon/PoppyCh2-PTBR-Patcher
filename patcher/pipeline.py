@@ -42,6 +42,12 @@ SUBS_MAP = Path(__file__).resolve().parent / "data" / "subs_map.json"
 EXPECTED_WAVES = 82
 
 
+def _no_progress(stage: str, done: int, total: int) -> None:
+    """Default for the optional `progress(stage, done, total)` callback of build(): do nothing.
+    Stages, in order: key, waves, subtitles, text, font, stage, pak, verify. The callback only
+    reports where the build is; it never changes what is written."""
+
+
 def resolve_root(path: str | Path, pak_rel: Path, what: str) -> Path:
     """Accept the folder the user sees (e.g. '...\\common\\Poppy Playtime' or '...\\depot_1817491')
     or any level down to Playtime_Prototype4; return the Playtime_Prototype4 folder."""
@@ -126,16 +132,19 @@ def open_paks(game: Path, depot: Path, log):
     return dub, steam
 
 
-def stage_waves(dub: Pak, steam: Pak, log) -> tuple[dict, dict]:
+def stage_waves(dub: Pak, steam: Pak, log, progress=_no_progress) -> tuple[dict, dict]:
     """Format-key patch of every Portuguese SoundWave. Returns (files, {stem: duration})."""
     files, durations, skipped = {}, {}, []
     stems = sorted({p[len(L10N_PT):].rsplit(".", 1)[0] for p in dub.list(L10N_PT, ".uasset")})
+    headers = {stem: dub.read(L10N_PT + stem + ".uasset") for stem in stems}
+    classes = {stem: soundwave.export_class(headers[stem]) for stem in stems}
+    total = sum(1 for cls in classes.values() if cls == "SoundWave")       # only so that progress can say "n/82"
     for stem in stems:
-        pt_hdr = dub.read(L10N_PT + stem + ".uasset")
-        cls = soundwave.export_class(pt_hdr)
+        pt_hdr, cls = headers[stem], classes[stem]
         if cls != "SoundWave":
             skipped.append((stem, cls))     # FileMediaSource: the videos are replaced as loose files instead
             continue
+        progress("waves", len(durations) + 1, total)
         if not steam.has(stem + ".uasset"):
             raise PatchError(f"{stem}: o build da Steam nao tem este audio (build diferente do previsto)")
         hdr, uexp, info = soundwave.patch_format_key(
@@ -150,14 +159,15 @@ def stage_waves(dub: Pak, steam: Pak, log) -> tuple[dict, dict]:
     return files, durations
 
 
-def stage_subtitles(dub: Pak, files: dict, durations: dict, log) -> int:
+def stage_subtitles(dub: Pak, files: dict, durations: dict, log, progress=_no_progress) -> int:
     """Read text + timings from the user's 2024 DataTables and inject them as native cues."""
     subs_map = json.loads(SUBS_MAP.read_text(encoding="utf-8"))
     missing = [s for s in subs_map if s not in durations]
     if missing:
         raise PatchError(f"audios mapeados para legenda que nao existem no depot: {missing[:5]}")
     tables, total = {}, 0
-    for stem in sorted(subs_map):
+    for n, stem in enumerate(sorted(subs_map), 1):
+        progress("subtitles", n, len(subs_map))
         m = subs_map[stem]
         table = m["table"]
         if table not in tables:
@@ -219,18 +229,25 @@ def stage_subtitle_font(steam: Pak, files: dict, log) -> None:
         f"tamanho {subfont.SIZE} ({len(checks)} verificacoes ok)")
 
 
-def write_and_verify(files: dict, stage_dir: Path, pak_path: Path, log) -> dict:
+def write_and_verify(files: dict, stage_dir: Path, pak_path: Path, log, progress=_no_progress) -> dict:
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
-    for rel, data in files.items():
+    for n, (rel, data) in enumerate(files.items(), 1):
         dest = stage_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
-    info = uepak.create_pak(str(stage_dir), str(pak_path), MOUNT)
+        progress("stage", n, len(files))
+    progress("pak", 0, len(files))
+    info = uepak.create_pak(str(stage_dir), str(pak_path), MOUNT,
+                            progress=lambda done, total: progress("pak", done, total))
     # read the pak back with a fresh reader: every entry must be exactly the staged bytes
     back = uepak.PakFile(pak_path)
     back.load_index()
-    bad = [rel for rel in files if rel not in back.entries or back.read(rel) != files[rel]]
+    bad = []
+    for n, rel in enumerate(files, 1):
+        if rel not in back.entries or back.read(rel) != files[rel]:
+            bad.append(rel)
+        progress("verify", n, len(files))
     if bad or set(back.entries) != set(files) or back.mount != MOUNT or back.warnings:
         raise PatchError(f"o pak gerado nao confere com os arquivos preparados: {bad[:5] or back.warnings}")
     log(f"  {pak_path.name}: {info['files']} arquivos, {info['size']} bytes, relido e conferido")
@@ -238,12 +255,16 @@ def write_and_verify(files: dict, stage_dir: Path, pak_path: Path, log) -> dict:
 
 
 def build(game_dir, depot_dir, out_dir=None, work_dir=None, keep_work=False, log=print, detail=lambda *a: None,
-          subtitles=True) -> dict:
+          subtitles=True, progress=None) -> dict:
     """Run every step. `out_dir=None` is a dry run: the pak is built and verified in the work
     directory and then discarded. Returns the build report.
 
     `subtitles=False` leaves the subtitle cues out of the audio assets and does not create the
-    subtitle font asset (so the Engine.ini line is not needed either); everything else is the same."""
+    subtitle font asset (so the Engine.ini line is not needed either); everything else is the same.
+
+    `progress(stage, done, total)`, if given, is called as the build advances (see _no_progress);
+    it is for progress bars only and has no effect on the output."""
+    progress = progress or _no_progress
     game = resolve_root(game_dir, STEAM_PAK, "jogo (Steam)")
     depot = resolve_root(depot_dir, DEPOT_PAK, "depot 2024")
     if game.resolve() == depot.resolve():
@@ -262,27 +283,34 @@ def build(game_dir, depot_dir, out_dir=None, work_dir=None, keep_work=False, log
     dub = steam = None
     try:
         log("[1/6] Chave e indices dos paks (lidos dos seus proprios arquivos)")
+        progress("key", 0, 1)
         dub, steam = open_paks(game, depot, log)
+        progress("key", 1, 1)
         files: dict[str, bytes] = {}
         log("[2/6] Dublagem")
-        wave_files, durations = stage_waves(dub, steam, log)
+        wave_files, durations = stage_waves(dub, steam, log, progress)
         files.update(wave_files)
         log("[3/6] Legendas")
         if subtitles:
-            cues = stage_subtitles(dub, files, durations, log)
+            cues = stage_subtitles(dub, files, durations, log, progress)
         else:
             cues = 0
             log("  legendas desligadas: os audios ficam sem marcacoes de legenda")
         log("[4/6] Textos da interface")
+        progress("text", 0, 1)
         stage_localization(dub, files, log)
+        progress("text", 1, 1)
         log("[5/6] Fontes")
+        progress("font", 0, 2)
         stage_font(dub, steam, files, log, detail)
+        progress("font", 1, 2)
         if subtitles:
             stage_subtitle_font(steam, files, log)
         else:
             log("  fonte das legendas: nao criada (legendas desligadas)")
+        progress("font", 2, 2)
         log("[6/6] Pak")
-        info = write_and_verify(files, work / "stage", pak_path, log)
+        info = write_and_verify(files, work / "stage", pak_path, log, progress)
         report = {
             "patcher_version": __version__,
             "pak": PAK_NAME,

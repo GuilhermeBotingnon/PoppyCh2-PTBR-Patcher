@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img">
+  <title>PT-BR Patcher</title>
+  <rect width="256" height="256" rx="58" fill="#161b26"/>
+  <g transform="translate(128 131) scale(0.70) translate(-128 -132)">
+    <path d="M66 24h124a46 46 0 0 1 46 46v78a46 46 0 0 1-46 46h-66l-62 46 12.300-46H66a46 46 0 0 1-46-46V70a46 46 0 0 1 46-46z" fill="#1fae68" stroke="#1fae68" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M128 62l81 47-81 47-81-47z" fill="#ffd23f" stroke="#ffd23f" stroke-width="10" stroke-linejoin="round"/>
+    <circle cx="128" cy="109" r="33" fill="#14213d"/>
+    <g fill="#f4f6fb">
+      <rect x="107" y="99" width="10" height="20" rx="5"/>
+      <rect x="123" y="89" width="10" height="40" rx="5"/>
+      <rect x="139" y="99" width="10" height="20" rx="5"/>
+    </g>
+  </g>
+</svg>
