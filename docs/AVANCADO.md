@@ -55,7 +55,7 @@ dá para instalar por um e desinstalar pelo outro.
 
 Diferenças do `.exe` em relação ao script:
 
-- a opção **Legendas nas falas** pode ser desmarcada. Nesse caso o pak é gerado sem as legendas e
+- a opção **LEGENDAS NAS FALAS** pode ser desligada. Nesse caso o pak é gerado sem as legendas e
   sem a fonte das legendas, e a linha do `Engine.ini` não é gravada (se uma instalação anterior a
   gravou, ela é retirada);
 - se só o passo do UE4SS falhar, o registro da instalação é gravado mesmo assim, porque a dublagem
@@ -131,8 +131,9 @@ O script instala o PyInstaller e as dependências com o `pip` e grava
 de `patcher\__init__.py`, mostrando o tamanho e o SHA-256. As pastas `dist\` e `build\` não entram
 no repositório. Opções: `-SkipPip`, `-Python`, `-CopyTo`.
 
-Dentro do `.exe` vão só o nosso código, as duas tabelas de `patcher\data`, o `main.lua`, o ícone
-e o Python com as bibliotecas. A janela usa apenas o tkinter que já vem com o Python.
+Dentro do `.exe` vão só o nosso código, as duas tabelas de `patcher\data`, o `main.lua`, o ícone,
+a fonte VT323 com a sua licença (`assets\fonts`) e o Python com as bibliotecas. A janela usa apenas
+o tkinter que já vem com o Python; se a fonte não puder ser carregada, ela usa a Consolas.
 
 Para abrir a janela direto do código, sem gerar o `.exe`: `python gui\app.py`.
 
@@ -143,7 +144,17 @@ começo de `gui\app.py`). As principais:
 | --- | --- |
 | `--selftest-out PASTA [--selftest-expect SHA256]` | sem janela: gera o pak com e sem legendas em `PASTA` e grava `selftest.json` |
 | `--selftest-out PASTA --selftest-target RAIZ --selftest-action install\|uninstall` | sem janela: instala ou desinstala numa pasta de teste `RAIZ` |
-| `--selftest-target RAIZ` | abre a janela em modo de teste: Instalar e Desinstalar trabalham em `RAIZ` |
+| `--selftest-target RAIZ` | abre a janela em modo de teste: INSTALAR DUBLAGEM e DESINSTALAR trabalham em `RAIZ` |
+| `--selftest-target RAIZ --selftest-show options\|howto\|log\|confirm` | modo de teste: já abre nas opções, no guia, nos detalhes ou na pergunta do DESINSTALAR |
+| `--selftest-target RAIZ --selftest-keys "Down,400,Return"` | modo de teste: faz o que cada tecla da lista faria (um número é uma espera em ms) |
+| `--selftest-target RAIZ --selftest-slow MS` | modo de teste: atrasa a instalação (`MS` por 1%), para ver a barra andar |
+| `--selftest-no-fx` | sem animações (REC piscando, chuvisco na troca de tela) |
+| `--selftest-target RAIZ --selftest-pos off --selftest-auto install\|uninstall` | teste escondido: instala ou desinstala em `RAIZ` pela janela, sem mostrar nada na tela, e sai sozinho |
+| `--selftest-target RAIZ --selftest-pos off --selftest-walk PASTA` | teste escondido: passa por todas as telas e itens com mouse e teclado simulados e grava `walk.json` em `PASTA` (código de saída 0 = nenhum erro) |
+
+O teste escondido (`--selftest-pos off`) reabre o programa numa área de trabalho do Windows separada,
+que nunca aparece: nada surge na tela nem na barra de tarefas, o foco de quem está usando o PC não
+muda, e o processo se encerra sozinho (com `--selftest-timeout S` como tempo máximo; o padrão é 90 s).
 
 ## Como funciona (resumo técnico)
 
@@ -184,11 +195,11 @@ README.md  LEIAME.md  LICENSE  requirements.txt
 instalar.ps1  desinstalar.ps1   instalar / desinstalar pelo PowerShell
 build_exe.ps1                   gera o instalador .exe com o PyInstaller
 gui\app.py                      a janela do instalador .exe (tkinter)
-gui\img\                        o ícone nos tamanhos usados pela janela
 patcher\                        código Python (chave, leitura dos paks, áudio, legendas, textos, fontes, pak)
 patcher\installer.py            instalar / desinstalar em Python (a mesma lógica dos scripts; usado pela janela)
 patcher\data\                   subs_map.json (caminhos + números de linha), locres_edits.json (rótulos)
 mods\PTFlashlight\              o mod Lua da lanterna
 assets\                         ícone, banner e imagem de divulgação (arte original, sem material do jogo)
+assets\fonts\                   a fonte VT323 da janela e a sua licença (OFL)
 docs\                           este manual e as imagens do README
 ```

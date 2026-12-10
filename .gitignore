@@ -18,6 +18,8 @@
 *.wav
 *.ttf
 *.otf
+# (unica excecao: a fonte da janela do instalador, VT323, licenca OFL; nao vem do jogo)
+!assets/fonts/VT323-Regular.ttf
 # --- binarios e downloads
 *.exe
 *.dll

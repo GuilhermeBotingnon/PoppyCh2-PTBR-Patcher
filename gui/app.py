@@ -6,9 +6,11 @@
 A janela so coleta as opcoes; o trabalho e o de patcher/installer.py (a mesma logica do
 instalar.ps1 / desinstalar.ps1) e roda numa thread, para a janela nunca travar.
 
-O visual usa so o tkinter que ja vem com o Python (nenhuma biblioteca a mais no .exe): tema
-escuro, e botoes, cartoes e etiquetas com cantos arredondados desenhados na hora (PhotoImage com
-a suavizacao das bordas calculada aqui mesmo).
+O visual e o de uma fita VHS: tela preta com linhas de varredura, letras de videocassete
+(fonte VT323, licenca OFL, que vai junto em assets/fonts e e carregada so para este processo),
+"REC" piscando, contador de fita e um menu que funciona com o mouse e com o teclado
+(setas, Enter, Esc). Tudo e desenhado num Canvas do tkinter que ja vem com o Python: nenhuma
+biblioteca a mais no .exe.
 
 Opcoes ocultas, para testar (nada disso toca na pasta do jogo):
     --selftest-out PASTA [--game G] [--depot D] [--selftest-expect SHA256]
@@ -21,23 +23,41 @@ Opcoes ocultas, para testar (nada disso toca na pasta do jogo):
         abre a janela em modo de teste: Instalar / Desinstalar trabalham em RAIZ, nunca no jogo
         [--selftest-no-subs] [--selftest-ue4ss] [--selftest-ue4ss-zip ZIP]   como acima (opcoes ja marcadas)
         [--selftest-auto install|uninstall]   comeca sozinho
-        [--selftest-show howto|log|confirm]   ja abre o guia / os detalhes / a pergunta do Desinstalar
-        [--selftest-dock bottom|right]        onde os detalhes abrem
+        [--selftest-show options|howto|log|confirm]
+                                              ja abre as opcoes / o guia / os detalhes / a pergunta do Desinstalar
         [--selftest-no-detect]                nao procura as pastas sozinho (usa so --game / --depot)
+        [--selftest-no-fx]                    sem piscar e sem o chuvisco da troca de tela (fotos sempre iguais)
+        [--selftest-slow MS]                  cada 1 % da barra espera MS ms (para ver e filmar a barra andando)
+        [--selftest-keys "900,Down,300,@options,Return"]
+                                              aperta essas teclas sozinho, para filmar o menu (numero = espera em ms;
+                                              @nome = escolhe o item com esse nome, como o mouse faria)
+        [--selftest-pos X,Y | off]            onde a janela abre. "off" = teste escondido: o programa se reabre numa
+                                              area de trabalho do Windows separada, que nunca aparece (nada surge na
+                                              tela nem na barra de tarefas, e o foco de quem usa o PC nao muda), a
+                                              janela nem e mostrada, tudo roda por dentro, e o processo se encerra
+                                              sozinho (com --selftest-auto, assim que termina). Nao serve para fotos.
+        [--selftest-walk PASTA]               passe de teste da janela: percorre todas as telas e aciona todos os
+                                              itens com mouse e teclado (nada sai da janela: instalar, copiar, abrir
+                                              e fechar viram imitacoes); grava PASTA\walk.json; codigo 0 = sem erro
+        [--selftest-timeout S]                com "off": tempo maximo ate o processo se encerrar sozinho (padrao 90 s)
     --selftest-scale 1.5              simula a escala do Windows (125 %, 150 %...)
+    --selftest-dock ...               aceita por compatibilidade; os detalhes agora abrem dentro da janela
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
 import ctypes
-import functools
+import datetime
 import json
-import math
 import os
 import queue
+import random
+import subprocess
 import sys
+import textwrap
 import threading
+import time
 import tkinter as tk
 import traceback
 from tkinter import filedialog, ttk
@@ -119,41 +139,41 @@ def _selftest(args) -> int:
     return 0 if summary["ok"] else 1
 
 
-# ============================================================================= tema
-BG = "#0f1218"            # fundo da janela
-HEADER = "#0b0e13"        # cabecalho e barra de titulo
-CARD = "#171c26"
-BORDER = "#283040"
-INPUT = "#0d1016"
-INPUT_BORDER = "#333d4f"
-TEXT = "#e9ecf2"
-MUTED = "#9aa4b5"
-FAINT = "#6c778a"
-GREEN = "#1fae68"         # as cores do icone: verde, amarelo e azul-escuro
-GREEN_HI = "#2bc57b"
-GREEN_LO = "#188f56"
-ON_GREEN = "#04140b"
-YELLOW = "#ffd23f"
-RED = "#f25f6c"
-TROUGH = "#242c3a"
-DARK = "#0b0e13"          # quadro dos detalhes e dos comandos
+# ============================================================================= tema: fita VHS
+BLACK = "#050505"         # a tela
+SCAN = "#0f0f0f"          # linhas de varredura
+FIELD = "#0b0b0b"         # fundo dos campos de texto e do quadro dos detalhes
+WHITE = "#f2f2f2"         # letras do videocassete
+GRAY = "#adadad"          # texto de apoio
+MID = "#9a9a9a"           # texto de apoio (rodape, notas, itens desligados): ainda facil de ler
+DIM = "#6e6e6e"           # so desenho: molduras, linhas, blocos vazios da barra
+FAINT = "#303030"         # molduras e blocos vazios
+BAR_SCAN = "#d4d4d4"      # linhas de varredura por cima da faixa branca do item escolhido
+RED = "#ff3b3b"           # REC e erros
+RED_OFF = "#5c1717"       # o ponto do REC "apagado"
+RED_SOFT = "#ff9a9a"      # avisos em texto corrido
+GREEN = "#43e08a"         # OK
+GHOST_R = "#a31f1f"       # "fantasmas" de cor do titulo (fita desalinhada)
+GHOST_B = "#14607a"
 
-CHIP = {  # tipo: (fundo, texto)
-    "ok": ("#11301f", "#52dd95"),
-    "bad": ("#3a1a21", "#ff8a94"),
-    "warn": ("#372d10", "#ffd866"),
-    "wait": ("#222a37", MUTED),
-}
-BUTTON = {  # tipo: cores normal / com o mouse em cima / apertado, texto e borda
-    "primary": {"fill": GREEN, "hover": GREEN_HI, "down": GREEN_LO, "fg": ON_GREEN, "edge": None},
-    "secondary": {"fill": "#222a37", "hover": "#2c3646", "down": "#1b222d", "fg": TEXT, "edge": "#3a4558"},
-    "ghost": {"fill": None, "hover": "#1f2632", "down": "#181e28", "fg": MUTED, "edge": None},
-}
-DESIGN_W, DESIGN_H = 720, 645        # tamanho da janela principal a 100 %, para saber se cabe na tela
+DESIGN_W, DESIGN_H = 960, 720          # a tela a 100 % (4:3, como uma TV de tubo)
+SIZES = {"title": 100, "h1": 50, "menu": 38, "act": 30, "osd": 30, "body": 22, "small": 20}   # px a 100 %
+PITCH = {"h1": 56, "menu": 46, "act": 36, "body": 26, "small": 23}                              # entrelinha
+BLOCKS = 32                            # blocos da barra de progresso
+TAPE_SECONDS = 2 * 60 * 60             # contador de fita: 100 % = 2:00:00 (uma fita T-120 em SP)
+MONTHS = ("JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ")
 
 _S = 1.0                  # escala: 1.0 = 96 dpi (100 %)
 F: dict[str, tkfont.Font] = {}
-_IMAGES: dict[tuple, tk.PhotoImage] = {}
+M: dict[str, "Metrics"] = {}
+
+
+class Metrics:
+    """Medidas de uma fonte, em pixels da tela: largura da letra, descida e altura das maiusculas."""
+    __slots__ = ("cell", "descent", "cap")
+
+    def __init__(self, cell, descent, cap):
+        self.cell, self.descent, self.cap = cell, descent, cap
 
 
 def px(n: float) -> int:
@@ -166,87 +186,34 @@ def _rgb(color: str) -> tuple[int, int, int]:
     return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
 
 
-@functools.lru_cache(maxsize=None)
-def _corner(r: int, fill: str, outside: str, edge: str, bw: int) -> tuple:
-    """As cores (r x r) do canto de cima, a esquerda, de um retangulo arredondado: `fill` por
-    dentro, uma borda `edge` de `bw` pixels e `outside` por fora, com a transicao suavizada."""
-    fo, fe, ff = _rgb(outside), _rgb(edge), _rgb(fill)
-    rows = []
-    for y in range(r):
-        row = []
-        for x in range(r):
-            d = math.hypot(r - x - 0.5, r - y - 0.5)
-            outer = min(1.0, max(0.0, r - d + 0.5))
-            inner = min(1.0, max(0.0, r - bw - d + 0.5)) if bw else outer
-            row.append("#%02x%02x%02x" % tuple(
-                int(round(o * (1 - outer) + e * (outer - inner) + f * inner)) for o, e, f in zip(fo, fe, ff)))
-        rows.append(tuple(row))
-    return tuple(rows)
-
-
-def _block(rows) -> str:
-    return " ".join("{" + " ".join(row) + "}" for row in rows)
-
-
-def _flip(rows, horizontal: bool, vertical: bool):
-    if vertical:
-        rows = rows[::-1]
-    if horizontal:
-        rows = [row[::-1] for row in rows]
-    return rows
-
-
-def round_image(w: int, h: int, r: int, fill: str, outside, edge: str | None = None, bw: int = 0,
-                cache: bool = True) -> tk.PhotoImage:
-    """Imagem w x h de um retangulo arredondado. `outside` e a cor de fundo em volta (ou um par
-    (esquerda, direita), para a barra de progresso)."""
-    key = (w, h, r, fill, outside, edge, bw)
-    if cache and key in _IMAGES:
-        return _IMAGES[key]
-    w, h = max(1, w), max(1, h)
-    r = max(0, min(r, w // 2, h // 2))
-    img = tk.PhotoImage(width=w, height=h)
-    if edge and bw:
-        img.put(edge, to=(0, 0, w, h))
-        if w > 2 * bw and h > 2 * bw:
-            img.put(fill, to=(bw, bw, w - bw, h - bw))
-    else:
-        edge, bw = fill, 0
-        img.put(fill, to=(0, 0, w, h))
-    if r:
-        left, right = outside if isinstance(outside, tuple) else (outside, outside)
-        for horizontal, vertical in ((False, False), (True, False), (False, True), (True, True)):
-            rows = _flip(_corner(r, fill, right if horizontal else left, edge, bw), horizontal, vertical)
-            img.put(_block(rows), to=(w - r if horizontal else 0, h - r if vertical else 0))
-    if cache:
-        _IMAGES[key] = img
-    return img
-
-
-def corner_image(r: int, fill: str, outside: str, edge: str, bw: int, horizontal: bool, vertical: bool) -> tk.PhotoImage:
-    key = ("corner", r, fill, outside, edge, bw, horizontal, vertical)
-    if key not in _IMAGES:
-        img = tk.PhotoImage(width=r, height=r)
-        img.put(_block(_flip(_corner(r, fill, outside, edge, bw), horizontal, vertical)), to=(0, 0))
-        _IMAGES[key] = img
-    return _IMAGES[key]
-
-
-def gradient_image(w: int, h: int, stops: list[str]) -> tk.PhotoImage:
-    """Faixa horizontal que passa pelas cores de `stops`."""
-    colors = [_rgb(c) for c in stops]
-    row = []
-    for x in range(w):
-        t = x / max(1, w - 1) * (len(colors) - 1)
-        i = min(int(t), len(colors) - 2)
-        a, b, k = colors[i], colors[i + 1], t - i
-        row.append("#%02x%02x%02x" % tuple(int(round(a[j] + (b[j] - a[j]) * k)) for j in range(3)))
-    img = tk.PhotoImage(width=w, height=h)
-    img.put("{" + " ".join(row) + "}", to=(0, 0, w, h))
-    return img
+def wrap_text(text: str, font: str, width: int) -> list[str]:
+    """Quebra o texto em linhas que cabem em `width` pixels (as fontes sao de largura fixa)."""
+    cols = max(8, int(width // max(1, M[font].cell)))
+    lines: list[str] = []
+    for part in str(text).split("\n"):
+        lines.extend(textwrap.wrap(part, cols, break_on_hyphens=False) or [""])
+    return lines
 
 
 # ----------------------------------------------------------------------------- Windows
+def load_font() -> bool:
+    """Registra a VT323 (assets/fonts, licenca OFL) so para este processo: nada e instalado no Windows."""
+    path = installer.resource_dir() / "assets" / "fonts" / "VT323-Regular.ttf"
+    with contextlib.suppress(Exception):
+        if path.is_file():
+            return ctypes.windll.gdi32.AddFontResourceExW(str(path), 0x10, 0) > 0      # FR_PRIVATE
+    return False
+
+
+def animations_enabled() -> bool:
+    """Respeita "Mostrar animacoes no Windows" (Configuracoes > Acessibilidade > Efeitos visuais)."""
+    with contextlib.suppress(Exception):
+        on = ctypes.c_int(1)
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0):   # SPI_GETCLIENTAREAANIMATION
+            return bool(on.value)
+    return True
+
+
 def _work_area(root) -> tuple[int, int, int, int]:
     """(esquerda, topo, direita, base) da area util da tela (sem a barra de tarefas)."""
     with contextlib.suppress(Exception):
@@ -258,7 +225,7 @@ def _work_area(root) -> tuple[int, int, int, int]:
 
 
 def dark_titlebar(win) -> None:
-    """Barra de titulo escura (Windows 10 20H1+), na cor do cabecalho (Windows 11)."""
+    """Barra de titulo escura (Windows 10 20H1+), na cor da tela (Windows 11)."""
     with contextlib.suppress(Exception):
         from ctypes import wintypes
         dwm = ctypes.windll.dwmapi
@@ -269,10 +236,10 @@ def dark_titlebar(win) -> None:
         on = ctypes.c_int(1)
         if dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), 4) != 0:       # DWMWA_USE_IMMERSIVE_DARK_MODE
             dwm.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(on), 4)            # o mesmo, antes do 20H1
-        r, g, b = _rgb(HEADER)
+        r, g, b = _rgb(BLACK)
         caption = ctypes.c_int(r | (g << 8) | (b << 16))
         dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), 4)           # DWMWA_CAPTION_COLOR (Windows 11)
-        r, g, b = _rgb(BORDER)
+        r, g, b = _rgb(FAINT)
         border = ctypes.c_int(r | (g << 8) | (b << 16))
         dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border), 4)            # DWMWA_BORDER_COLOR (Windows 11)
 
@@ -323,395 +290,19 @@ def open_path(target: str) -> bool:
         return False
 
 
-# ============================================================================= pecas da janela
-def text_label(master, **options) -> tk.Label:
-    """Label de texto sem a borda e a folga padrao do Tk, para alinhar com os campos e os botoes."""
-    options.setdefault("bg", master.cget("bg"))
-    return tk.Label(master, bd=0, padx=0, pady=0, highlightthickness=0, **options)
-
-
-class Button(tk.Label):
-    """Botao de cantos arredondados: um Label com a imagem do fundo e o texto por cima."""
-
-    def __init__(self, master, text, command=None, kind="secondary", height=34, minwidth=0, padx=16, font=None,
-                 outside=None):
-        self.kind, self.command = kind, command
-        self._outside = outside or master.cget("bg")
-        self._font = font or F["btn"]
-        self._h, self._minw, self._padx = px(height), px(minwidth), px(padx)
-        self._enabled, self._hover, self._down, self._focus = True, False, False, False
-        super().__init__(master, text=text, compound="center", bd=0, highlightthickness=0, padx=0, pady=0,
-                         bg=self._outside, font=self._font, cursor="hand2", takefocus=1)
-        self.bind("<Enter>", lambda _e: self._set(hover=True))
-        self.bind("<Leave>", lambda _e: self._set(hover=False, down=False))
-        self.bind("<ButtonPress-1>", lambda _e: self._set(down=True))
-        self.bind("<ButtonRelease-1>", self._release)
-        self.bind("<FocusIn>", lambda _e: self._set(focus=True))
-        self.bind("<FocusOut>", lambda _e: self._set(focus=False))
-        self.bind("<Return>", lambda _e: self.invoke())
-        self.bind("<space>", lambda _e: self.invoke())
-        self._render()
-
-    def _set(self, **state):
-        for name, value in state.items():
-            setattr(self, "_" + name, value)
-        self._render()
-
-    def _release(self, _event):
-        fire = self._down and self._hover
-        self._set(down=False)
-        if fire:
-            self.invoke()
-
-    def invoke(self):
-        if self._enabled and self.command:
-            self.command()
-
-    def set_enabled(self, enabled: bool):
-        self._enabled = bool(enabled)
-        self.configure(cursor="hand2" if enabled else "arrow", takefocus=1 if enabled else 0)
-        self._render()
-
-    def set_text(self, text: str):
-        self.configure(text=text)
-        self._render()
-
-    def _render(self):
-        look = BUTTON[self.kind]
-        base = look["fill"] or self._outside
-        fill, fg, edge = base, look["fg"], look["edge"]
-        if not self._enabled:
-            fill, fg, edge = (self._outside, FAINT, None) if self.kind == "ghost" else ("#1b212b", "#586273", None)
-        elif self._down:
-            fill = look["down"]
-        elif self._hover:
-            fill = look["hover"]
-            if self.kind == "ghost":
-                fg = TEXT
-        if self._focus and self._enabled:
-            edge = TEXT
-        width = max(self._minw, self._font.measure(self.cget("text")) + 2 * self._padx)
-        self._image = round_image(width, self._h, px(8), fill, self._outside, edge, px(1) if edge else 0)
-        self.configure(image=self._image, fg=fg)
-
-
-class Chip(tk.Label):
-    """Etiqueta em forma de pilula: "✓ Encontrado" / "✕ Não encontrada"."""
-
-    def __init__(self, master, kind="wait", text="", height=22):
-        self._outside = master.cget("bg")
-        self._h = px(height)
-        super().__init__(master, compound="center", bd=0, highlightthickness=0, padx=0, pady=0, bg=self._outside,
-                         font=F["small_b"])
-        self.set(kind, text)
-
-    def set(self, kind: str, text: str):
-        bg, fg = CHIP[kind]
-        width = F["small_b"].measure(text) + px(20)
-        self._image = round_image(width, self._h, self._h // 2, bg, self._outside)
-        self.configure(image=self._image, text=text, fg=fg)
-
-
-class Dot(tk.Label):
-    """Circulo com um numero ou um simbolo: os numeros dos passos e os icones de resultado."""
-    LOOK = {  # tipo: (fundo, texto)
-        "step": ("#2a3445", TEXT),
-        "ok": (GREEN, ON_GREEN),
-        "bad": (RED, "#2a070b"),
-        "warn": (YELLOW, "#2b2203"),
-        "info": ("#2f6fed", "#ffffff"),
-    }
-
-    def __init__(self, master, kind="step", text="", size=24, font=None):
-        self._outside = master.cget("bg")
-        self._size = px(size)
-        super().__init__(master, compound="center", bd=0, highlightthickness=0, padx=0, pady=0, bg=self._outside,
-                         font=font or F["small_b"])
-        self.set(kind, text)
-
-    def set(self, kind: str, text: str):
-        bg, fg = self.LOOK[kind]
-        self._image = round_image(self._size, self._size, self._size // 2, bg, self._outside)
-        self.configure(image=self._image, text=text, fg=fg)
-
-
-class Card(tk.Frame):
-    """Quadro com borda e cantos arredondados; o conteudo vai em `self.body`."""
-
-    def __init__(self, master, bg=CARD, border=BORDER, radius=10, padx=16, pady=12, outside=None):
-        self._bg, self._outside, self._r, self._bw = bg, outside or master.cget("bg"), px(radius), max(1, px(1))
-        super().__init__(master, bg=bg, bd=0, highlightthickness=self._bw, highlightbackground=border,
-                         highlightcolor=border)
-        self._corners = []
-        for horizontal, vertical in ((False, False), (True, False), (False, True), (True, True)):
-            label = tk.Label(self, bd=0, highlightthickness=0, padx=0, pady=0, bg=bg)
-            label.place(relx=1.0 if horizontal else 0.0, rely=1.0 if vertical else 0.0,
-                        anchor=("s" if vertical else "n") + ("e" if horizontal else "w"), bordermode="outside")
-            self._corners.append((label, horizontal, vertical))
-        self.body = tk.Frame(self, bg=bg)
-        self.body.pack(fill="both", expand=True, padx=px(padx), pady=px(pady))
-        self.set_border(border)
-
-    def set_border(self, color: str):
-        self.configure(highlightbackground=color, highlightcolor=color)
-        for label, horizontal, vertical in self._corners:
-            label.configure(image=corner_image(self._r, self._bg, self._outside, color, self._bw, horizontal, vertical))
-
-
-class Field(Card):
-    """Campo de texto escuro (a borda fica verde quando o cursor esta nele)."""
-
-    def __init__(self, master, variable=None, font=None, readonly=False, fg=TEXT, bg=INPUT):
-        super().__init__(master, bg=bg, border=INPUT_BORDER, radius=6, padx=10, pady=6)
-        self.entry = tk.Entry(self.body, textvariable=variable, bd=0, highlightthickness=0, relief="flat",
-                              bg=bg, fg=fg, insertbackground=TEXT, disabledbackground=bg, disabledforeground=FAINT,
-                              readonlybackground=bg, selectbackground="#2a5f47", selectforeground=TEXT,
-                              font=font or F["ui"])
-        self.entry.pack(fill="x")
-        if readonly:
-            self.entry.configure(state="readonly", cursor="xterm")
-        self.entry.bind("<FocusIn>", lambda _e: self.set_border(GREEN))
-        self.entry.bind("<FocusOut>", lambda _e: self.set_border(INPUT_BORDER))
-
-    def set_enabled(self, enabled: bool):
-        self.entry.configure(state="normal" if enabled else "disabled")
-
-
-class Check(tk.Frame):
-    """Caixa de marcar com titulo e uma explicacao curta na mesma linha."""
-
-    def __init__(self, master, text, variable, description="", locked=False):
-        bg = master.cget("bg")
-        super().__init__(master, bg=bg)
-        self.variable, self.locked, self._enabled, self._hover = variable, locked, True, False
-        self._size = px(18)
-        self.box = tk.Label(self, compound="center", bd=0, highlightthickness=0, padx=0, pady=0, bg=bg,
-                            font=F["glyph"], takefocus=0 if locked else 1)
-        self.box.pack(side="left")
-        self.title = text_label(self, text=text, font=F["ui_b"], fg=TEXT, bg=bg)
-        self.title.pack(side="left", padx=(px(10), 0))
-        self.note = text_label(self, text=description, font=F["small"], fg=MUTED, bg=bg)
-        self.note.pack(side="left", padx=(px(10), 0))
-        for widget in (self, self.box, self.title, self.note):
-            widget.bind("<Button-1>", lambda _e: self.toggle())
-            widget.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
-            widget.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
-            if not locked:
-                widget.configure(cursor="hand2")
-        self.box.bind("<space>", lambda _e: self.toggle())
-        self.box.bind("<FocusIn>", lambda _e: self._render(focus=True))
-        self.box.bind("<FocusOut>", lambda _e: self._render())
-        variable.trace_add("write", lambda *_a: self._render())
-        self._render()
-
-    def toggle(self):
-        if self._enabled and not self.locked:
-            self.variable.set(not self.variable.get())
-
-    def set_enabled(self, enabled: bool):
-        self._enabled = bool(enabled)
-        self._render()
-
-    def _set_hover(self, hover: bool):
-        self._hover = hover
-        self._render()
-
-    def _render(self, focus=False):
-        bg = self.cget("bg")
-        on = bool(self.variable.get())
-        dim = self.locked or not self._enabled
-        if on:
-            fill, edge, mark = ("#1a7049" if dim else GREEN), None, "✓"
-        else:
-            fill, edge, mark = INPUT, ("#465166" if self._hover and not dim else INPUT_BORDER), ""
-        if focus:
-            edge = TEXT
-        self._image = round_image(self._size, self._size, px(5), fill, bg, edge, px(1) if edge else 0)
-        self.box.configure(image=self._image, text=mark, fg="#a8d8bf" if dim else ON_GREEN)
-        self.title.configure(fg=TEXT if self._enabled else MUTED)
-        self.note.configure(fg=MUTED if self._enabled else FAINT)
-
-
-class Progress(tk.Canvas):
-    """Barra de progresso arredondada; anda suavemente ate o valor pedido."""
-
-    def __init__(self, master, height=10, on_change=None):
-        self._bg = master.cget("bg")
-        self._h = px(height)
-        self._on_change = on_change          # recebe o valor mostrado (0..1) a cada redesenho
-        super().__init__(master, height=self._h, bg=self._bg, bd=0, highlightthickness=0)
-        self._value, self._target, self._width, self._job = 0.0, 0.0, 0, None
-        self._trough = self._fill = None
-        self.bind("<Configure>", self._resized)
-
-    def set(self, fraction: float, instant=False):
-        self._target = max(0.0, min(1.0, float(fraction)))
-        if instant:
-            self._value = self._target
-            self._draw()
-        elif self._job is None:
-            self._job = self.after(16, self._step)
-
-    def _step(self):
-        self._job = None
-        gap = self._target - self._value
-        if abs(gap) < 0.002:
-            self._value = self._target
-        else:
-            self._value += gap * 0.3
-            self._job = self.after(16, self._step)
-        self._draw()
-
-    def _resized(self, event):
-        if event.width != self._width:
-            self._width = event.width
-            self._trough = round_image(self._width, self._h, self._h // 2, TROUGH, self._bg, cache=False)
-            self._draw()
-
-    def _draw(self):
-        if self._on_change is not None:
-            self._on_change(self._value)
-        self.delete("all")
-        if not self._width:
-            return
-        self.create_image(0, 0, anchor="nw", image=self._trough)
-        if self._value <= 0:
-            return
-        width = max(self._h, int(round(self._width * self._value)))
-        right = self._bg if width >= self._width else TROUGH
-        self._fill = round_image(width, self._h, self._h // 2, GREEN, (self._bg, right), cache=False)
-        self.create_image(0, 0, anchor="nw", image=self._fill)
-
-
-class Tooltip:
-    """Dica que aparece quando o mouse para em cima de um controle."""
-
-    def __init__(self, widgets, text: str):
-        self.text, self._tip, self._job = text, None, None
-        self.widgets = widgets if isinstance(widgets, (list, tuple)) else [widgets]
-        for widget in self.widgets:
-            widget.bind("<Enter>", self._schedule, add="+")
-            widget.bind("<Leave>", self._hide, add="+")
-            widget.bind("<ButtonPress>", self._hide, add="+")
-
-    def _schedule(self, event):
-        self._hide()
-        self._job = event.widget.after(450, lambda: self._show(event.widget))
-
-    def _show(self, widget):
-        self._job = None
-        if self._tip is not None or not widget.winfo_exists():
-            return
-        tip = self._tip = tk.Toplevel(widget)
-        tip.wm_overrideredirect(True)
-        tip.configure(bg="#3a4558")
-        with contextlib.suppress(tk.TclError):
-            tip.attributes("-topmost", True)
-        tk.Label(tip, text=self.text, font=F["small"], fg=TEXT, bg="#1c222d", justify="left", wraplength=px(330),
-                 bd=0, padx=px(10), pady=px(7)).pack(padx=1, pady=1)
-        tip.update_idletasks()
-        left, _top, right, bottom = _work_area(widget)
-        x = min(widget.winfo_pointerx() + px(14), right - tip.winfo_reqwidth() - px(8))
-        y = widget.winfo_pointery() + px(20)
-        if y + tip.winfo_reqheight() > bottom - px(8):
-            y = widget.winfo_pointery() - tip.winfo_reqheight() - px(12)
-        tip.geometry(f"+{max(left, x)}+{y}")
-
-    def _hide(self, _event=None):
-        if self._job is not None:
-            with contextlib.suppress(Exception):
-                self.widgets[0].after_cancel(self._job)
-            self._job = None
-        if self._tip is not None:
-            with contextlib.suppress(tk.TclError):
-                self._tip.destroy()
-            self._tip = None
-
-
-class CodeBox(tk.Frame):
-    """Um comando em letra de maquina, que da para selecionar, com o botao Copiar."""
-
-    def __init__(self, master, text: str, copy=True):
-        bg = master.cget("bg")
-        super().__init__(master, bg=bg)
-        self.text = text
-        if copy:
-            self.button = Button(self, "Copiar", self._copy, kind="secondary", height=32, minwidth=96, padx=12)
-            self.button.pack(side="right", padx=(px(8), 0))
-        self.field = Field(self, font=F["mono"], fg="#bfe8d2", bg=DARK)
-        self.field.entry.insert(0, text)
-        self.field.entry.configure(state="readonly", cursor="xterm")
-        self.field.pack(side="left", fill="x", expand=True)
-
-    def _copy(self):
-        copy_text(self, self.text)
-        self.button.set_text("Copiado ✓")
-        self.after(1500, lambda: self.button.winfo_exists() and self.button.set_text("Copiar"))
-
-
-class Dialog(tk.Toplevel):
-    """Pergunta ou aviso, no mesmo visual da janela. `buttons` = [(texto, tipo, valor), ...]."""
-
-    def __init__(self, parent, title, message, buttons, kind="info", glyph="i"):
-        super().__init__(parent)
-        self.withdraw()
-        self.title(title)
-        self.configure(bg=BG)
-        self.transient(parent)
-        self.resizable(False, False)
-        self.result = None
-        body = tk.Frame(self, bg=BG)
-        body.pack(padx=px(22), pady=(px(20), px(16)))
-        top = tk.Frame(body, bg=BG)
-        top.pack(fill="x")
-        Dot(top, kind, glyph, size=34, font=F["h2"]).pack(side="left", anchor="n", padx=(0, px(14)))
-        text = tk.Frame(top, bg=BG)
-        text.pack(side="left")
-        text_label(text, text=title, font=F["h2"], fg=TEXT, bg=BG).pack(anchor="w")
-        text_label(text, text=message, font=F["ui"], fg=MUTED, bg=BG, justify="left",
-                 wraplength=px(380)).pack(anchor="w", pady=(px(4), 0))
-        row = tk.Frame(body, bg=BG)
-        row.pack(fill="x", pady=(px(20), 0))
-        for label, style, value in reversed(buttons):
-            Button(row, label, lambda v=value: self._done(v), kind=style, minwidth=104).pack(side="right", padx=(px(8), 0))
-        self.bind("<Escape>", lambda _e: self._done(None))
-        self.protocol("WM_DELETE_WINDOW", lambda: self._done(None))
-        self.update_idletasks()
-        x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_reqwidth()) // 2
-        y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_reqheight()) // 3
-        self.geometry(f"+{max(0, x)}+{max(0, y)}")
-        dark_titlebar(self)
-        self.deiconify()
-        self.grab_set()
-        self.focus_set()
-
-    def _done(self, value):
-        self.result = value
-        with contextlib.suppress(tk.TclError):
-            self.grab_release()
-        self.destroy()
-
-    @classmethod
-    def ask(cls, parent, *args, **kwargs):
-        dialog = cls(parent, *args, **kwargs)
-        parent.wait_window(dialog)
-        return dialog.result
-
-
 # ============================================================================= textos
 HOWTO_INTRO = ("A dublagem vem de uma versão de 2024 do Chapter 2, que a própria Steam entrega para quem tem "
                "o jogo. São cerca de 9 GB.")
 HOWTO_STEPS = [
     ("Abra o console da Steam",
-     "Com a Steam aberta, aperte Win + R, cole o endereço abaixo e dê Enter (ou clique em “Abrir o console”).",
+     "Com a Steam aberta, aperte Win + R, cole o endereço abaixo e dê Enter.",
      STEAM_CONSOLE_URL),
     ("Cole este comando no console e dê Enter", "", installer.DEPOT_COMMAND),
     ("Espere o download terminar",
-     "O console não mostra barra de progresso. No fim aparece uma mensagem com a pasta de destino, normalmente:",
+     "O console não mostra barra de progresso. No fim aparece a pasta de destino, normalmente:",
      installer.DEFAULT_DEPOT),
     ("Volte para o instalador",
-     "Clique em “Já baixei, procurar de novo”. Se a pasta não aparecer sozinha, use Procurar… no passo 1 e "
-     "escolha a pasta depot_1817491.", None),
+     "Escolha JÁ BAIXEI, PROCURAR DE NOVO. Se a pasta não aparecer, indique-a em OPÇÕES.", None),
 ]
 HOWTO_NOTE = ("O download é feito pela própria Steam, com a sua conta, e só funciona se a conta tiver o jogo. "
               "Depois de instalar o mod você pode apagar a pasta depot_1817491 para recuperar o espaço.")
@@ -719,11 +310,11 @@ HOWTO_NOTE = ("O download é feito pela própria Steam, com a sua conta, e só f
 TIP_GAME = ("A pasta “Poppy Playtime” da Steam, onde o Chapter 2 está instalado. Normalmente fica em "
             "steamapps\\common. O instalador procura sozinho em todas as bibliotecas da Steam.")
 TIP_DEPOT = ("A pasta “depot_1817491”: a versão de 2024 do Chapter 2, que traz a dublagem em português. "
-             "Ela é baixada pelo console da Steam (veja “Como baixar a versão dublada”).")
+             "Ela é baixada pelo console da Steam (veja COMO BAIXAR A VERSÃO DUBLADA).")
 TIP_DUB = ("Sempre instalado: os 82 áudios dublados, os 10 vídeos em português, os menus traduzidos e a fonte "
            "do menu com as letras acentuadas. Nenhum arquivo original do jogo é alterado.")
 TIP_SUBS = ("Mostra o texto em português durante as falas, com a fonte VCR do próprio jogo. Para isso o "
-            "instalador acrescenta uma linha no Engine.ini do jogo (com backup). Desmarque se preferir jogar "
+            "instalador acrescenta uma linha no Engine.ini do jogo (com backup). Desligue se preferir jogar "
             "sem legendas.")
 TIP_UE4SS = ("Opcional. Baixa o UE4SS v4.0.0 do GitHub oficial (o SHA-256 é conferido) e instala o mod da "
              "lanterna: F liga e desliga a lanterna, F8 limita o FPS e F10 abre o console. Precisa de internet.")
@@ -731,22 +322,30 @@ TIP_INSTALL = ("Gera o mod agora, no seu PC, a partir dos seus próprios arquivo
                "Os vídeos originais ficam guardados num backup.")
 TIP_UNINSTALL = ("Remove o mod, devolve os vídeos originais e desfaz o ajuste do Engine.ini. "
                  "Não precisa da versão dublada.")
+TIP_OPTIONS = "Legendas, lanterna (UE4SS) e as pastas do jogo e da versão dublada."
+TIP_HOWTO = "O passo a passo para baixar, pela própria Steam, a versão de 2024 que traz a dublagem (cerca de 9 GB)."
+TIP_QUIT = "Fecha o instalador."
+TIP_BROWSE_GAME = "Abre uma janela para você escolher a pasta “Poppy Playtime” (fica dentro de steamapps\\common)."
+TIP_BROWSE_DEPOT = "Abre uma janela para você escolher a pasta “depot_1817491” da versão dublada."
+
+HINT_MENU = "↑↓ ESCOLHER   ENTER CONFIRMAR"
+HINT_SUB = "↑↓ ESCOLHER   ENTER CONFIRMAR   ESC VOLTAR"
 
 
 def explain_error(error: BaseException) -> tuple[str, list[str], bool]:
-    """(titulo, o que fazer, mostrar o botao do guia?) para uma falha da instalacao."""
+    """(titulo, o que fazer, mostrar o atalho do guia?) para uma falha da instalacao."""
     text = str(error)
     low = text.lower()
     if isinstance(error, installer.GameRunning):
         return ("O jogo está aberto",
                 ["Feche o Poppy Playtime. Se ele já parece fechado, confira no Gerenciador de Tarefas "
                  "(Ctrl + Shift + Esc) se não ficou aberto em segundo plano.",
-                 "Depois clique em Voltar e tente de novo."], False)
+                 "Depois escolha VOLTAR E TENTAR DE NOVO."], False)
     if isinstance(error, installer.UE4SSFailed):
         return ("A dublagem foi instalada, mas a lanterna não",
                 [f"A dublagem já funciona: só falta escrever {installer.CULTURE_OPTION} nas Opções de inicialização "
                  "do jogo na Steam (Propriedades > Geral).",
-                 "Para tentar a lanterna de novo, confira a internet e clique em Instalar outra vez.",
+                 "Para tentar a lanterna de novo, confira a internet e escolha INSTALAR DUBLAGEM outra vez.",
                  "Se o antivírus bloqueou o download ou o dwmapi.dll, libere e tente de novo."], False)
     code = (getattr(error, "winerror", None), getattr(error, "errno", None)) if isinstance(error, OSError) else ()
     if 112 in code[:1] or 28 in code[1:] or "winerror 112" in low or "no space" in low or "espaço insuficiente" in low:
@@ -761,25 +360,26 @@ def explain_error(error: BaseException) -> tuple[str, list[str], bool]:
                  "direito > Executar como administrador."], False)
     if not isinstance(error, installer.InstallError):
         return ("Aconteceu um erro inesperado",
-                ["Clique em Voltar e tente de novo.",
-                 "Se o erro continuar, abra os Detalhes, clique em Copiar e peça ajuda na página do projeto."], False)
+                ["Escolha VOLTAR E TENTAR DE NOVO.",
+                 "Se o erro continuar, abra DETALHES, escolha COPIAR e peça ajuda na página do projeto."], False)
     if "depot" in low and ("não foi encontrad" in low or "não encontrei" in low):
         return ("Falta a versão dublada",
-                ["Baixe a versão dublada pela Steam: o botão “Como baixar a versão dublada” mostra o passo a passo.",
-                 "Se você já baixou, clique em Voltar, use Procurar… no passo 1 e escolha a pasta depot_1817491."], True)
+                ["Baixe a versão dublada pela Steam: COMO BAIXAR A VERSÃO DUBLADA mostra o passo a passo.",
+                 "Se você já baixou, volte ao menu, entre em OPÇÕES, use PROCURAR e escolha a pasta "
+                 "depot_1817491."], True)
     if "pasta do jogo" in low and ("não foi encontrad" in low or "não encontrei" in low):
         return ("Não achei o jogo",
-                ["Clique em Voltar, use Procurar… no passo 1 e escolha a pasta “Poppy Playtime” "
+                ["Volte ao menu, entre em OPÇÕES, use PROCURAR e escolha a pasta “Poppy Playtime” "
                  "(fica dentro de steamapps\\common).",
                  "O Chapter 2 precisa estar instalado pela Steam."], False)
     if "são a mesma" in low:
         return ("As duas pastas são a mesma",
-                ["No passo 1, a primeira pasta é a do jogo instalado (Poppy Playtime) e a segunda é a da versão "
+                ["Em OPÇÕES, a primeira pasta é a do jogo instalado (Poppy Playtime) e a segunda é a da versão "
                  "dublada (depot_1817491). Corrija e tente de novo."], True)
     if "vídeos em português não encontrados" in low:
         return ("O download da versão dublada parece incompleto",
                 ["Rode de novo o comando no console da Steam e espere a mensagem de que terminou.",
-                 "Depois clique em Voltar e tente de novo."], True)
+                 "Depois escolha VOLTAR E TENTAR DE NOVO."], True)
     if "geração do mod falhou" in low:
         return ("Não consegui gerar o mod com esses arquivos",
                 ["Confira se a versão dublada foi baixada com exatamente o comando do guia "
@@ -788,61 +388,188 @@ def explain_error(error: BaseException) -> tuple[str, list[str], bool]:
                  "e tente de novo.",
                  "Se o jogo recebeu uma atualização, pode ser preciso uma versão nova deste instalador."], True)
     return ("Não deu certo desta vez",
-            ["Clique em Voltar e tente de novo.",
-             "Se o erro continuar, abra os Detalhes, clique em Copiar e peça ajuda na página do projeto."], False)
+            ["Escolha VOLTAR E TENTAR DE NOVO.",
+             "Se o erro continuar, abra DETALHES, escolha COPIAR e peça ajuda na página do projeto."], False)
 
 
 # ============================================================================= janela
+class Item:
+    """Um item que da para escolher com o teclado ou com o mouse: "> TEXTO", com a faixa invertida
+    quando esta escolhido. `kind`: 'action' (faz algo) ou 'entry' (campo de texto de verdade)."""
+
+    def __init__(self, key, text, command, font, x, yb, help="", kind="action", fill=WHITE):
+        self.key, self.text, self.command, self.font, self.x, self.yb = key, text, command, font, x, yb
+        self.help, self.kind, self.fill = help, kind, fill
+        self.enabled = True
+        self.fixed = 0              # largura fixa da faixa (menu); 0 = do tamanho do texto
+        self.rect = self.cur = self.txt = None      # ids no canvas
+        self.box = (0, 0, 0, 0)     # faixa invertida
+        self.hit = None             # area do mouse
+        self.widget = self.frame = None             # campo de texto ('entry')
+        self.tags = ("scr",)
+
+
+TEST_DESKTOP_ENV = "PTBR_TEST_DESKTOP"
+
+
+def _private_desktop_run(argv: list, timeout: float) -> int:
+    """Teste escondido: roda este mesmo programa de novo numa area de trabalho do Windows separada, que nunca
+    aparece. Uma janela criada la nao existe na area de trabalho de quem esta usando o PC: nao aparece, nao
+    recebe mouse nem teclado e nao tira o foco de ninguem (so mostrar ou criar uma janela do Tk na area de
+    trabalho normal ja roubaria o foco, mesmo com a janela invisivel). Devolve o codigo de saida do teste."""
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+
+    class STARTUPINFOW(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR),
+                    ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
+                    ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD), ("dwXCountChars", wintypes.DWORD),
+                    ("dwYCountChars", wintypes.DWORD), ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                    ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD), ("lpReserved2", ctypes.c_void_p),
+                    ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE), ("hStdError", wintypes.HANDLE)]
+
+    class PROCESS_INFORMATION(ctypes.Structure):
+        _fields_ = [("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE), ("dwProcessId", wintypes.DWORD),
+                    ("dwThreadId", wintypes.DWORD)]
+
+    user32.CreateDesktopW.restype = wintypes.HANDLE
+    user32.CreateDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.DWORD,
+                                      wintypes.DWORD, ctypes.c_void_p]
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    kernel32.CreateProcessW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL,
+                                        wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p]
+    for func in (kernel32.WaitForSingleObject, kernel32.TerminateProcess, kernel32.GetExitCodeProcess, kernel32.CloseHandle):
+        func.argtypes = [wintypes.HANDLE] + ([wintypes.DWORD] if func is kernel32.WaitForSingleObject else
+                                             [wintypes.UINT] if func is kernel32.TerminateProcess else
+                                             [ctypes.POINTER(wintypes.DWORD)] if func is kernel32.GetExitCodeProcess else [])
+    name = f"PTBR_teste_{os.getpid()}"
+    desktop = user32.CreateDesktopW(name, None, None, 0, 0x10000000, None)              # GENERIC_ALL
+    if not desktop:
+        raise OSError("nao consegui criar a area de trabalho separada do teste escondido")
+    try:
+        program = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+        command = ctypes.create_unicode_buffer(subprocess.list2cmdline(program + list(argv)))
+        startup, info = STARTUPINFOW(), PROCESS_INFORMATION()
+        startup.cb, startup.lpDesktop = ctypes.sizeof(startup), "WinSta0\\" + name
+        os.environ[TEST_DESKTOP_ENV] = name                 # o filho herda: sabe que ja esta na area separada
+        if not kernel32.CreateProcessW(None, command, None, None, False, 0x08000000, None, None,      # CREATE_NO_WINDOW
+                                       ctypes.byref(startup), ctypes.byref(info)):
+            raise OSError("nao consegui iniciar o teste escondido")
+        try:
+            if kernel32.WaitForSingleObject(info.hProcess, int(timeout * 1000)) != 0:
+                kernel32.TerminateProcess(info.hProcess, 3)                 # passou do tempo maximo
+                kernel32.WaitForSingleObject(info.hProcess, 5000)
+            code = wintypes.DWORD(3)
+            kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+            return int(code.value)
+        finally:
+            kernel32.CloseHandle(info.hThread)
+            kernel32.CloseHandle(info.hProcess)
+    finally:
+        os.environ.pop(TEST_DESKTOP_ENV, None)
+        user32.CloseDesktop(desktop)
+
+
+def _hard_timeout(seconds: float) -> None:
+    """Teste escondido: passado o tempo maximo, o processo se encerra, aconteca o que acontecer."""
+    def stop():
+        time.sleep(seconds)
+        os._exit(3)
+    threading.Thread(target=stop, daemon=True).start()
+
+
 class App(tk.Tk):
     def __init__(self, options=None):
-        super().__init__()
-        self.withdraw()
+        self._vt323 = load_font()
         self.options = options or argparse.Namespace()
         self.target_root = getattr(self.options, "selftest_target", None) or None
+        self.hidden = bool(self.target_root) and getattr(self.options, "selftest_pos", None) == "off"
+        if self.hidden:
+            if not os.environ.get(TEST_DESKTOP_ENV):        # trava: na area de trabalho normal o Tk roubaria o foco
+                raise RuntimeError("o teste escondido so roda na area de trabalho separada (use --selftest-pos off)")
+            _hard_timeout(float(getattr(self.options, "selftest_timeout", None) or 90))
+        super().__init__()
+        self.withdraw()
         self.events: queue.Queue = queue.Queue()
         self.busy = False
         self.detecting = False
-        self.log_visible = False
         self.game_ok = self.depot_ok = False
+        self.log_visible = getattr(self.options, "selftest_show", None) == "log"
+        self.fx = animations_enabled() and not getattr(self.options, "selftest_no_fx", False)
         self._validate_job = None
-        self._toggles: list[Button] = []
-        self._howto = None
+        self.items: list[Item] = []
+        self.sel: Item | None = None
+        self.ids: dict = {}
+        self.back = None                    # o que o Esc faz na tela atual
+        self.screen, self.screen_kw = "", {}
+        self._ret = None                    # para onde o VOLTAR de uma subtela leva
+        self._modal = None
+        self._dialog_open = False           # o "Procurar pasta" do Windows esta aberto
+        self._auto_exit = bool(getattr(self.options, "selftest_auto", None))    # teste escondido: sai ao terminar
+        self._jobs: list = []               # "after" que so valem para a tela atual
+        self._blink = True
+        self._fx_job, self._fx_dx = None, 0
+        self._anim_job = None
+        self.progress_value = self.progress_target = 0.0
+        self.status_text = ""
         self.var_game = tk.StringVar(value=getattr(self.options, "game", None) or "")
         self.var_depot = tk.StringVar(value=getattr(self.options, "depot", None) or "")
-        self.var_dub = tk.BooleanVar(value=True)
         self.var_subs = tk.BooleanVar(value=not getattr(self.options, "selftest_no_subs", False))
         self.var_ue4ss = tk.BooleanVar(value=bool(getattr(self.options, "selftest_ue4ss", False)))
 
         self._init_scale(getattr(self.options, "selftest_scale", None))
         self._init_fonts()
         self.title(TITLE)
-        self.configure(bg=BG)
-        self._init_icon()
+        self.configure(bg=BLACK)
+        with contextlib.suppress(Exception):
+            self.iconbitmap(default=str(installer.resource_dir() / "assets" / "icon.ico"))
         self._init_style()
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.resizable(False, False)
+        self._show("menu", glitch=False)
         self.update_idletasks()
-        self._keep_on_screen(center=True)
-        dark_titlebar(self)
-        self.deiconify()
-        self.after(50, lambda: dark_titlebar(self))
+        if not self.hidden:                 # no teste escondido a janela nunca e mostrada: fica retirada o tempo todo
+            self._keep_on_screen()
+            self._selftest_place()
+            dark_titlebar(self)
+            self.deiconify()
+            self.after(50, lambda: dark_titlebar(self))
+        self.c.focus_set()
 
         self.var_game.trace_add("write", self._paths_changed)
         self.var_depot.trace_add("write", self._paths_changed)
-        self.after(80, self._poll)
+        self._poll_job = self.after(80, self._poll)
+        self._tick_job = self.after(500, self._tick)
         self._detect()
         show = getattr(self.options, "selftest_show", None)
-        if show == "howto":
-            self.after(500, self._show_howto)
-        elif show == "log":
-            self.after(300, lambda: self._toggle_log(True))
+        if show == "options":
+            self.after(500, lambda: self._open("options"))
+        elif show == "howto":
+            self.after(500, lambda: self._open("guide"))
+        elif show == "log" and not getattr(self.options, "selftest_auto", None):
+            self.after(500, lambda: self._open("log"))
         elif show == "confirm":
-            self.after(500, self._confirm_uninstall)       # so mostra a pergunta; a resposta nao e usada
+            self.after(500, lambda: self._confirm_uninstall(None))       # so mostra a pergunta; a resposta nao e usada
 
     # ------------------------------------------------------------------ preparo
+    def _selftest_place(self):
+        """Modo de teste: --selftest-pos X,Y poe a janela num ponto da tela. ("off" e o teste escondido: a
+        janela nem e mostrada; isso e tratado antes, em __init__.)"""
+        pos = getattr(self.options, "selftest_pos", None)
+        if not pos or pos == "off" or not self.target_root:
+            return
+        with contextlib.suppress(Exception):
+            x, y = (int(v) for v in pos.split(","))
+            self.geometry(f"+{x}+{y}")
+
+    def _hidden_exit(self, code):
+        """Teste escondido com --selftest-auto: terminou, o processo se encerra sozinho (0 = deu certo)."""
+        self.walk_code = code
+        self.after(600, self.destroy)
+
     def _init_scale(self, forced):
-        """Escala do Windows (o Tk ja ajusta as fontes); numa tela pequena, encolhe tudo para caber."""
+        """Escala do Windows; numa tela pequena, encolhe tudo para caber."""
         global _S
         scale = float(forced) if forced else self.winfo_fpixels("1i") / 96.0
         left, top, right, bottom = _work_area(self)
@@ -851,259 +578,905 @@ class App(tk.Tk):
             scale *= max(fit, 0.7)
             self.tk.call("tk", "scaling", scale * 96.0 / 72.0)
         _S = scale
+        self.W, self.H = px(DESIGN_W), px(DESIGN_H)
 
     def _init_fonts(self):
-        base, semi = "Segoe UI", "Segoe UI Semibold"
+        """VT323 em tamanhos fixos de pixel; sem ela, Consolas (mais larga: entra menor para caber igual)."""
+        vt = self._vt323 and "VT323" in tkfont.families(self)
+        family, shrink, cap = ("VT323", 1.0, 0.56) if vt else ("Consolas", 0.73, 0.47)
+        self.font_family = family
         F.clear()
-        F.update(
-            ui=tkfont.Font(family=base, size=10), ui_b=tkfont.Font(family=semi, size=10),
-            small=tkfont.Font(family=base, size=9), small_b=tkfont.Font(family=semi, size=9),
-            h1=tkfont.Font(family=semi, size=14), h2=tkfont.Font(family=semi, size=11),
-            big=tkfont.Font(family=semi, size=18),
-            btn=tkfont.Font(family=semi, size=10), btn_big=tkfont.Font(family=semi, size=11),
-            mono=tkfont.Font(family="Consolas", size=10), log=tkfont.Font(family="Consolas", size=9),
-            glyph=tkfont.Font(family="Segoe UI Symbol", size=9, weight="bold"),
-            glyph_big=tkfont.Font(family="Segoe UI Symbol", size=22, weight="bold"),
-        )
-
-    def _init_icon(self):
-        base = installer.resource_dir()
-        with contextlib.suppress(Exception):
-            self.iconbitmap(default=str(base / "assets" / "icon.ico"))
-        self._logo = None
-        want = px(48)
-        sizes = [48, 60, 72, 96]
-        best = min(sizes, key=lambda s: (abs(s - want), s))
-        with contextlib.suppress(Exception):
-            self._logo = tk.PhotoImage(file=str(base / "gui" / "img" / f"logo_{best}.png"))
+        M.clear()
+        for key, size in SIZES.items():
+            font = tkfont.Font(family=family, size=-max(8, int(round(px(size) * shrink))))
+            F[key] = font
+            M[key] = Metrics(max(1, font.measure("0")), font.metrics("descent"), max(1, int(round(px(size) * cap))))
 
     def _init_style(self):
         style = ttk.Style(self)
         with contextlib.suppress(tk.TclError):
             style.theme_use("clam")
-        style.layout("Dark.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+        style.layout("VHS.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
             ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
-        style.configure("Dark.Vertical.TScrollbar", troughcolor=DARK, background="#2c3545", bordercolor=DARK,
-                        lightcolor="#2c3545", darkcolor="#2c3545", gripcount=0, relief="flat", width=px(10),
-                        arrowsize=px(10))
+        style.configure("VHS.Vertical.TScrollbar", troughcolor=FIELD, background=DIM, bordercolor=FIELD,
+                        lightcolor=DIM, darkcolor=DIM, gripcount=0, relief="flat", width=px(12), arrowsize=px(12))
         # sem nada para rolar (estado "disabled") a barra some no fundo
-        style.map("Dark.Vertical.TScrollbar", background=[("disabled", DARK), ("active", "#3d4759")],
-                  lightcolor=[("disabled", DARK)], darkcolor=[("disabled", DARK)], bordercolor=[("disabled", DARK)])
+        style.map("VHS.Vertical.TScrollbar", background=[("disabled", FIELD), ("active", WHITE)],
+                  lightcolor=[("disabled", FIELD), ("active", WHITE)], darkcolor=[("disabled", FIELD), ("active", WHITE)],
+                  bordercolor=[("disabled", FIELD)])
 
     # ------------------------------------------------------------------ montagem
     def _build(self):
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
-        self._build_header()
-        self.content = tk.Frame(self, bg=BG)
-        self.content.grid(row=2, column=0, sticky="nsew", padx=px(20), pady=(px(12), px(16)))
-        self.view_main = tk.Frame(self.content, bg=BG)
-        self.view_main.grid(row=0, column=0, sticky="nsew")
-        self.view_result = tk.Frame(self.content, bg=BG)
-        self._build_main(self.view_main)
+        W, H = self.W, self.H
+        c = self.c = tk.Canvas(self, width=W, height=H, bg=BLACK, bd=0, highlightthickness=0, takefocus=1)
+        c.pack()
+        # fundo: linhas de varredura (uma imagem so, desenhada uma vez)
+        self._scan_step, line = max(2, px(3)), max(1, px(1))
+        self._bg = tk.PhotoImage(width=W, height=H)
+        self._bg.put(BLACK, to=(0, 0, W, H))
+        for y in range(0, H, self._scan_step):
+            self._bg.put(SCAN, to=(0, y, W, y + line))
+        c.create_image(0, 0, anchor="nw", image=self._bg, tags=("bg",))
+        self._build_osd()
         self._build_log()
-        self.update_idletasks()
-        # a tela de resultado ocupa o mesmo espaco: a janela nao muda de tamanho ao trocar
-        self.content.grid_columnconfigure(0, minsize=self.view_main.winfo_reqwidth())
-        self.content.grid_rowconfigure(0, minsize=self.view_main.winfo_reqheight())
-        self._refresh_paths()
+        self._build_fields()
 
-    def _build_header(self):
-        header = tk.Frame(self, bg=HEADER)
-        header.grid(row=0, column=0, columnspan=2, sticky="ew")
-        inner = tk.Frame(header, bg=HEADER)
-        inner.pack(fill="x", padx=px(20), pady=(px(12), px(14)))
-        if self._logo is not None:
-            text_label(inner, image=self._logo).pack(side="left", padx=(0, px(14)))
-        text = tk.Frame(inner, bg=HEADER)
-        text.pack(side="left")
-        text_label(text, text=TITLE, font=F["h1"], fg=TEXT, bg=HEADER).pack(anchor="w")
-        text_label(text, text="Dublagem, legendas e menus em português  ·  mod de fã, não oficial",
-                 font=F["small"], fg=MUTED, bg=HEADER).pack(anchor="w")
-        side = tk.Frame(inner, bg=HEADER)
-        side.pack(side="right")
-        Chip(side, "wait", f"v{__version__}").pack(side="right")
+        c.bind("<Motion>", self._mouse_move)
+        c.bind("<Leave>", lambda _e: c.configure(cursor=""))
+        c.bind("<Button-1>", self._mouse_click)
+        for seq, step in (("<Up>", -1), ("<Left>", -1), ("<Down>", 1), ("<Right>", 1)):
+            self.bind(seq, lambda e, s=step: self._key_nav(s, e))
+        self.bind("<Tab>", lambda e: self._key_nav(1, e, tab=True))
+        self.bind("<Shift-Tab>", lambda e: self._key_nav(-1, e, tab=True))
+        self.bind("<Return>", self._key_ok)
+        self.bind("<KP_Enter>", self._key_ok)
+        self.bind("<space>", self._key_ok)
+        self.bind("<Escape>", self._key_esc)
+
+    def _build_osd(self):
+        """As informacoes de videocassete nos quatro cantos; ficam em todas as telas."""
+        c, W, H = self.c, self.W, self.H
+        m, top, bottom = px(40), px(50), H - px(28)
+        cap, cell = M["osd"].cap, M["osd"].cell
+        r = max(3, int(cap * 0.46))
+        cy = top - cap // 2
+        self._rec = c.create_oval(m, cy - r, m + 2 * r, cy + r, fill=RED, outline="", tags=("osd",))
+        self.T(m + 2 * r + cell // 2 + px(2), top, "REC", "osd", WHITE, tags=("osd",))
+        tri = cap                                           # PLAY e o triangulo (a VT323 nao tem a seta)
+        c.create_polygon(W - m - int(tri * 0.85), top - tri, W - m - int(tri * 0.85), top, W - m, top - tri // 2,
+                         fill=WHITE, outline="", tags=("osd",))
+        self.T(W - m - int(tri * 0.85) - cell // 2 - px(2), top, "PLAY", "osd", WHITE, "e", tags=("osd",))
+        self._counter = self.T(m, bottom, "SP 0:00:00", "osd", WHITE, tags=("osd",))
+        today = datetime.date.today()
+        self.T(W - m, bottom, f"{MONTHS[today.month - 1]} {today.day:02d} {today.year}", "osd", WHITE, "e", tags=("osd",))
         if self.target_root and not os.environ.get("PTBR_HIDE_TEST_TAG"):
-            Chip(side, "warn", "MODO DE TESTE").pack(side="right", padx=(0, px(8)))
-        # faixa verde-amarela do icone, de ponta a ponta
-        strip = tk.Frame(self, bg=GREEN, height=px(2))
-        strip.grid(row=1, column=0, columnspan=2, sticky="ew")
-        self._strip = gradient_image(px(DESIGN_W), px(2), [GREEN, YELLOW, GREEN])
-        text_label(strip, image=self._strip).place(x=0, y=0)
-
-    def _section(self, parent, number: int, title: str, first=False) -> Dot:
-        row = tk.Frame(parent, bg=BG)
-        row.pack(fill="x", pady=(0 if first else px(12), px(7)))
-        dot = Dot(row, "step", str(number))
-        dot.pack(side="left")
-        text_label(row, text=title, font=F["h2"], fg=TEXT, bg=BG).pack(side="left", padx=(px(9), 0))
-        return dot
-
-    def _path_rows(self, body, row, label, variable, browse, tip):
-        head = tk.Frame(body, bg=CARD)
-        head.grid(row=row, column=0, columnspan=2, sticky="ew")
-        title = text_label(head, text=label, font=F["ui_b"], fg=TEXT, bg=CARD)
-        title.pack(side="left")
-        chip = Chip(head, "wait", "Procurando…")
-        chip.pack(side="right")
-        field = Field(body, variable)
-        field.grid(row=row + 1, column=0, sticky="ew", pady=(px(5), 0))
-        button = Button(body, "Procurar…", browse, kind="secondary", height=32, padx=14)
-        button.grid(row=row + 1, column=1, padx=(px(8), 0), pady=(px(5), 0))
-        Tooltip([title, field.entry], tip)
-        return chip, field, button
-
-    def _build_main(self, view):
-        tk.Frame(view, bg=BG, width=px(DESIGN_W - 40), height=0).pack()          # largura fixa do conteudo
-
-        # ---- 1. Pastas
-        self.dot_paths = self._section(view, 1, "Pastas", first=True)
-        card = Card(view)
-        card.pack(fill="x")
-        body = card.body
-        body.grid_columnconfigure(0, weight=1)
-        self.chip_game, self.field_game, self.btn_game = self._path_rows(
-            body, 0, "Jogo na Steam", self.var_game, self._browse_game, TIP_GAME)
-        tk.Frame(body, bg=CARD, height=px(10)).grid(row=2, column=0)
-        self.chip_depot, self.field_depot, self.btn_depot = self._path_rows(
-            body, 3, "Versão dublada (depot de 2024)", self.var_depot, self._browse_depot, TIP_DEPOT)
-        foot = tk.Frame(body, bg=CARD)
-        foot.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(px(12), 0))
-        self.btn_howto = Button(foot, "Como baixar a versão dublada", self._show_howto, kind="secondary", height=32,
-                                padx=14)
-        self.btn_howto.pack(side="right", anchor="n")
-        self.lbl_hint = text_label(foot, text="", font=F["small"], fg=MUTED, bg=CARD, justify="left", anchor="nw",
-                                 wraplength=px(DESIGN_W - 40 - 32 - 250), height=2)
-        self.lbl_hint.pack(side="left", fill="x", expand=True)
-
-        # ---- 2. Opcoes
-        self.dot_options = self._section(view, 2, "Opções")
-        self.dot_options.set("ok", "✓")
-        card = Card(view, pady=12)
-        card.pack(fill="x")
-        self.chk_dub = Check(card.body, "Dublagem e textos PT-BR", self.var_dub,
-                             "vozes, vídeos e menus em português (sempre instalado)", locked=True)
-        self.chk_subs = Check(card.body, "Legendas nas falas", self.var_subs,
-                              "texto em português durante as falas")
-        self.chk_ue4ss = Check(card.body, "Lanterna (UE4SS) — tecla F", self.var_ue4ss,
-                               "opcional, baixa o UE4SS do GitHub oficial")
-        for check, tip in ((self.chk_dub, TIP_DUB), (self.chk_subs, TIP_SUBS), (self.chk_ue4ss, TIP_UE4SS)):
-            check.pack(fill="x", pady=px(4))
-            Tooltip([check, check.box, check.title, check.note], tip)
-
-        # ---- 3. Instalar
-        self.dot_install = self._section(view, 3, "Instalar")
-        card = Card(view)
-        card.pack(fill="x")
-        body = card.body
-        top = tk.Frame(body, bg=CARD)
-        top.pack(fill="x")
-        self.lbl_percent = text_label(top, text="", font=F["ui_b"], fg=MUTED, bg=CARD)
-        self.lbl_percent.pack(side="right")
-        self.lbl_status = text_label(top, text="", font=F["ui"], fg=TEXT, bg=CARD, anchor="w")
-        self.lbl_status.pack(side="left", fill="x", expand=True)
-        self.bar = Progress(body, on_change=lambda value: self.lbl_percent.configure(
-            text=f"{int(round(value * 100))}%" if self.busy or value > 0 else ""))
-        self.bar.pack(fill="x", pady=(px(8), px(14)))
-        row = tk.Frame(body, bg=CARD)
-        row.pack(fill="x")
-        self.btn_install = Button(row, "Instalar", self._install, kind="primary", height=42, minwidth=200,
-                                  font=F["btn_big"])
-        self.btn_install.pack(side="left")
-        self.btn_uninstall = Button(row, "Desinstalar", self._uninstall, kind="secondary", height=42, minwidth=130)
-        self.btn_uninstall.pack(side="left", padx=(px(10), 0))
-        self._details_button(row).pack(side="right")
-        Tooltip(self.btn_install, TIP_INSTALL)
-        Tooltip(self.btn_uninstall, TIP_UNINSTALL)
-
-    def _details_button(self, parent) -> Button:
-        button = Button(parent, "", self._toggle_log, kind="ghost", height=32, padx=12)
-        self._toggles = [b for b in self._toggles if b.winfo_exists()] + [button]
-        self._label_toggles()
-        return button
-
-    def _label_toggles(self):
-        for button in self._toggles:
-            if button.winfo_exists():
-                button.set_text("Ocultar detalhes  ▴" if self.log_visible else "Detalhes  ▾")
+            self.tag(W // 2, top, "MODO DE TESTE", "small", center=True, tags=("osd",))
 
     def _build_log(self):
-        self.log_card = Card(self, bg=DARK, padx=4, pady=4)
-        body = self.log_card.body
-        head = tk.Frame(body, bg=DARK)
-        head.pack(fill="x", padx=(px(10), px(4)), pady=(px(4), px(2)))
-        text_label(head, text="Detalhes", font=F["small_b"], fg=MUTED, bg=DARK).pack(side="left")
-        self.btn_copy_log = Button(head, "Copiar", self._copy_log, kind="ghost", height=26, padx=10, font=F["small_b"])
-        self.btn_copy_log.pack(side="right")
-        frame = tk.Frame(body, bg=DARK)
-        frame.pack(fill="both", expand=True)
-        scroll = ttk.Scrollbar(frame, orient="vertical", style="Dark.Vertical.TScrollbar")
+        """O quadro dos detalhes existe o tempo todo (junta as mensagens desde o comeco); so aparece
+        quando uma tela o coloca no canvas."""
+        frame = self.log_frame = tk.Frame(self.c, bg=FIELD, bd=0, highlightthickness=max(1, px(1)),
+                                          highlightbackground=DIM, highlightcolor=DIM)
+        scroll = ttk.Scrollbar(frame, orient="vertical", style="VHS.Vertical.TScrollbar")
         scroll.pack(side="right", fill="y", padx=(0, px(2)), pady=px(2))
-        self.txt = tk.Text(frame, height=9, width=40, wrap="word", state="disabled", bd=0, highlightthickness=0,
-                           bg=DARK, fg="#c5cdd9", insertbackground=TEXT, selectbackground="#2a5f47",
-                           selectforeground=TEXT, font=F["log"], padx=px(10), pady=px(4),
+        self.txt = tk.Text(frame, height=4, width=20, wrap="word", state="disabled", bd=0, highlightthickness=0,
+                           bg=FIELD, fg=GRAY, insertbackground=WHITE, selectbackground=WHITE,
+                           selectforeground=BLACK, font=F["small"], padx=px(12), pady=px(6),
                            yscrollcommand=scroll.set, cursor="arrow")
         self.txt.pack(side="left", fill="both", expand=True)
         scroll.configure(command=self.txt.yview)
-        self.txt.tag_configure("step", foreground="#52dd95", font=tkfont.Font(family="Consolas", size=9, weight="bold"))
-        self.txt.tag_configure("note", foreground="#ffd866")
-        self.txt.tag_configure("error", foreground="#ff8a94")
-        self.txt.tag_configure("ok", foreground="#52dd95")
+        self.txt.tag_configure("step", foreground=WHITE)
+        self.txt.tag_configure("note", foreground=WHITE)
+        self.txt.tag_configure("error", foreground=RED)
+        self.txt.tag_configure("ok", foreground=GREEN)
         self.txt.bind("<1>", lambda _e: self.txt.focus_set())      # so leitura, mas da para selecionar e copiar
 
-    # ------------------------------------------------------------------ detalhes (log)
-    def _toggle_log(self, show=None):
-        show = (not self.log_visible) if show is None else bool(show)
-        self.log_card.grid_forget()
-        self.grid_columnconfigure(1, weight=0)
-        if show:
-            if self._log_dock() == "bottom":
-                self.txt.configure(height=9, width=40)
-                self.log_card.grid(row=3, column=0, sticky="nsew", padx=px(20), pady=(0, px(16)))
-            else:
-                self.txt.configure(height=9, width=60)
-                self.log_card.grid(row=2, column=1, sticky="nsew", padx=(0, px(20)), pady=(px(12), px(16)))
-        self.log_visible = show
-        self._label_toggles()
-        self.update_idletasks()
-        self._keep_on_screen()
-        if show:
-            self.txt.see("end")
+    def _build_fields(self):
+        """Os dois campos de pasta (Entry de verdade: da para digitar, colar e selecionar)."""
+        self.fields = {}
+        for key, var in (("game", self.var_game), ("depot", self.var_depot)):
+            frame = tk.Frame(self.c, bg=FIELD, bd=0, highlightthickness=max(1, px(1)), highlightbackground=DIM,
+                             highlightcolor=DIM)
+            entry = tk.Entry(frame, textvariable=var, bd=0, highlightthickness=0, relief="flat", bg=FIELD, fg=WHITE,
+                             insertbackground=WHITE, insertwidth=max(2, px(2)), selectbackground=WHITE,
+                             selectforeground=BLACK, font=F["body"])
+            entry.pack(fill="x", padx=px(10), pady=px(4))
+            for seq, step in (("<Up>", -1), ("<Down>", 1), ("<Tab>", 1), ("<Shift-Tab>", -1)):
+                entry.bind(seq, lambda _e, s=step: self._entry_nav(s))
+            entry.bind("<Return>", lambda _e: self._entry_nav(1))
+            entry.bind("<KP_Enter>", lambda _e: self._entry_nav(1))
+            entry.bind("<Escape>", self._key_esc)
+            entry.bind("<FocusIn>", lambda _e, k=key: self._entry_focus(k))
+            self.fields[key] = (frame, entry)
+        self.update_idletasks()             # para os campos ja saberem a altura que pedem
 
-    def _log_dock(self) -> str:
-        """Embaixo, se couber na tela; senao, ao lado."""
-        forced = getattr(self.options, "selftest_dock", None)
-        if forced:
-            return forced
-        _left, top, _right, bottom = _work_area(self)
-        needed = self.winfo_reqheight() + px(40) + F["log"].metrics("linespace") * 9 + px(70)
-        return "bottom" if needed <= bottom - top else "right"
+    # ------------------------------------------------------------------ desenho: pecas
+    def T(self, x, yb, text, font="body", fill=WHITE, anchor="w", tags=("scr",)):
+        """Texto de uma linha com a linha de base em yb. anchor: w (esquerda), c (centro) ou e (direita)."""
+        return self.c.create_text(x, yb + M[font].descent, text=text, font=F[font], fill=fill,
+                                  anchor={"w": "sw", "c": "s", "e": "se"}[anchor], tags=tags)
 
-    def _keep_on_screen(self, center=False):
-        left, top, right, bottom = _work_area(self)
-        width, height = self.winfo_reqwidth(), self.winfo_reqheight() + px(40)        # + barra de titulo
+    def para(self, x, yb, text, font="body", fill=GRAY, width=None, tags=("scr",), limit=None, more="…"):
+        """Paragrafo quebrado em linhas; devolve a linha de base da linha seguinte. Com `limit`, corta
+        o que passar desse numero de linhas e termina com `more`."""
+        width = width or (self.W - x - px(60))
+        lines = wrap_text(text, font, width)
+        if limit and len(lines) > limit:
+            cols = max(8, int(width // M[font].cell))
+            lines = lines[:limit]
+            lines[-1] = lines[-1][:max(0, cols - len(more))].rstrip() + more
+        pitch = px(PITCH[font])
+        for i, line in enumerate(lines):
+            self.T(x, yb + i * pitch, line, font, fill, tags=tags)
+        return yb + len(lines) * pitch
+
+    def tag(self, x, yb, text, font="body", bg=WHITE, fg=BLACK, center=False, tags=("scr",)):
+        """Etiqueta invertida (letra escura numa faixa clara); devolve o x do fim."""
+        cell, cap = M[font].cell, M[font].cap
+        width = F[font].measure(text) + 2 * cell
         if center:
-            x = left + (right - left - width) // 2
-            y = top + max(0, (bottom - top - height) // 2)
-        else:
-            x = min(self.winfo_x(), right - width - px(8))
-            y = min(self.winfo_y(), bottom - height)
-        self.geometry(f"+{max(left, x)}+{max(top, y)}")
+            x -= width // 2
+        pad = max(2, int(cap * 0.42))
+        self.c.create_rectangle(x, yb - cap - pad, x + width, yb + pad, fill=bg, outline="", tags=tags)
+        self.T(x + cell, yb, text, font, fg, tags=tags)
+        return x + width
 
+    def heading(self, text, yb=None):
+        """Titulo da tela, a esquerda, com um fio embaixo; devolve a linha de base do que vem depois."""
+        yb = yb or px(116)
+        self.T(px(60), yb, text, "h1", WHITE)
+        y = yb + px(16)
+        self.c.create_line(px(60), y, self.W - px(60), y, fill=DIM, width=max(1, px(2)), tags=("scr",))
+        return y
+
+    def action(self, key, x, yb, text, command, font="act", help="", fixed=0, fill=WHITE, tags=("scr",)) -> Item:
+        """Cria um item do menu. x = onde fica o ">"; o texto comeca duas letras depois."""
+        c = self.c
+        item = Item(key, text, command, font, x, yb, help, "action", fill)
+        item.fixed = fixed
+        item.rect = c.create_rectangle(0, 0, 1, 1, fill=WHITE, outline="", state="hidden", tags=tags)
+        item.cur = self.T(x, yb, ">", font, BLACK, tags=tags)
+        c.itemconfigure(item.cur, state="hidden")
+        item.txt = self.T(x + 2 * M[font].cell, yb, text, font, fill, tags=tags)
+        item.tags = tags
+        self._measure(item)
+        self.items.append(item)
+        return item
+
+    def _measure(self, item: Item):
+        cell, cap = M[item.font].cell, M[item.font].cap
+        width = item.fixed or (2 * cell + F[item.font].measure(item.text))
+        pad_x, pad_y = max(3, cell // 2), max(2, int(cap * 0.42))
+        item.box = (item.x - pad_x, item.yb - cap - pad_y, item.x + width + pad_x, item.yb + pad_y)
+        item.hit = item.box
+        self.c.coords(item.rect, *item.box)
+
+    def set_text(self, item: Item, text: str):
+        item.text = text
+        self.c.itemconfigure(item.txt, text=text)
+        self._measure(item)
+        if item is self.sel:
+            self._paint(item, True)
+
+    def width_of(self, text, font="act") -> int:
+        """Largura que um item ocupa (com o lugar do ">")."""
+        return 2 * M[font].cell + F[font].measure(text)
+
+    def help_area(self, yb, lines=2):
+        """Linhas de ajuda sobre o item escolhido (o lugar das antigas dicas de mouse)."""
+        self.ids["help"] = [self.T(self.W // 2, yb + i * px(PITCH["small"]), "", "small", GRAY, "c")
+                            for i in range(lines)]
+
+    def hints(self, text):
+        """Lembrete das teclas, no rodape. As setas sao desenhadas (a VT323 nao as tem)."""
+        c, font = self.c, "small"
+        cell, cap = M[font].cell, M[font].cap
+        yb = self.H - px(28)
+        x0 = (self.W - len(text) * cell) // 2
+        run, run_x = "", x0
+        for i, ch in enumerate(text + "\0"):
+            if ch not in "↑↓\0":
+                run += ch
+                continue
+            if run.strip():
+                self.T(run_x, yb, run, font, MID)
+            run, run_x = "", x0 + (i + 1) * cell
+            if ch == "\0":
+                break
+            left, mid, right = x0 + i * cell + 1, x0 + i * cell + cell // 2, x0 + (i + 1) * cell - 1
+            tip, base = (yb - cap, yb - px(2)) if ch == "↑" else (yb - px(2), yb - cap)
+            c.create_polygon(left, base, right, base, mid, tip, fill=MID, outline="", tags=("scr",))
+
+    def noise(self, y0, y1, seed, tags=("scr",), count=26):
+        """Faixa de chuvisco de "tracking": tracos claros de tamanhos variados."""
+        c, rnd, W = self.c, random.Random(seed), self.W
+        for _ in range(count):
+            w = px(rnd.choice((6, 10, 16, 28, 44, 70, 120)))
+            x = rnd.randint(-w // 2, W)
+            y = rnd.randint(y0, max(y0, y1 - px(3)))
+            c.create_rectangle(x, y, x + w, y + px(rnd.choice((2, 2, 3))), outline="", tags=tags,
+                               fill=rnd.choice((WHITE, WHITE, GRAY, DIM)))
+
+    # ------------------------------------------------------------------ escolha (teclado e mouse)
+    def _item(self, key) -> Item | None:
+        return next((item for item in self.items if item.key == key), None)
+
+    def _paint(self, item: Item, on: bool):
+        c = self.c
+        c.delete("barfx")
+        if item.kind == "entry":
+            item.frame.configure(highlightbackground=WHITE if on else DIM, highlightcolor=WHITE if on else DIM)
+            c.itemconfigure(item.cur, state="normal" if on else "hidden")
+            return
+        c.itemconfigure(item.rect, state="normal" if on else "hidden")
+        c.itemconfigure(item.cur, state="normal" if on else "hidden")
+        c.itemconfigure(item.txt, fill=BLACK if on else (item.fill if item.enabled else MID))
+        if on:                                              # as linhas de varredura tambem passam pela faixa
+            x0, y0, x1, y1 = item.box
+            step = self._scan_step
+            for y in range(y0 + (-y0) % step, y1, step):
+                c.create_line(x0, y, x1, y, fill=BAR_SCAN, tags=item.tags + ("barfx",))
+            c.tag_raise(item.cur)
+            c.tag_raise(item.txt)
+
+    def _select(self, item: Item | None, focus=True):
+        if item is self.sel:
+            return
+        if self.sel is not None:
+            self._paint(self.sel, False)
+        self.sel = item
+        if item is not None:
+            self._paint(item, True)
+            if focus:
+                (item.widget if item.kind == "entry" and item.widget is not None else self.c).focus_set()
+        self._update_help()
+
+    def _update_help(self):
+        ids = self.ids.get("help")
+        if not ids:
+            return
+        text = self.sel.help if self.sel is not None else ""
+        if callable(text):
+            text = text()
+        color = GRAY
+        if isinstance(text, tuple):
+            text, color = text
+        lines = wrap_text(text, "small", self.W - px(120)) if text else []
+        for i, item_id in enumerate(ids):
+            self.c.itemconfigure(item_id, text=lines[i] if i < len(lines) else "", fill=color)
+
+    def _focus(self):
+        with contextlib.suppress(Exception):
+            return self.focus_get()
+        return None
+
+    def _ensure_input(self):
+        """Rede de seguranca: nada pode deixar a janela sem responder ao mouse (um grab preso, ou a janela
+        desligada por um dialogo do Windows que nao a religou). Clicar numa janela desligada so faz o som de
+        erro do Windows, sem acionar nada."""
+        if self._dialog_open:
+            return                                          # com o "Procurar pasta" aberto, quem manda e ele
+        with contextlib.suppress(Exception):
+            grab = self.grab_current()
+            if grab is not None:
+                grab.grab_release()
+        with contextlib.suppress(Exception):
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetParent(self.winfo_id()) or self.winfo_id()
+            if hwnd and not user32.IsWindowEnabled(hwnd):
+                user32.EnableWindow(hwnd, True)
+
+    def _move(self, step):
+        items = [item for item in self.items if item.enabled]
+        if not items:
+            return
+        if self.sel is not None and self.sel in items:
+            self._select(items[(items.index(self.sel) + step) % len(items)])
+        else:
+            self._select(items[0 if step > 0 else -1])
+
+    def _key_nav(self, step, event=None, tab=False):
+        widget = self._focus()
+        if isinstance(widget, tk.Text) or (isinstance(widget, tk.Entry) and not tab):
+            return None                                     # as setas valem para o texto
+        self._move(step)
+        return "break"
+
+    def _key_ok(self, _event=None):
+        if isinstance(self._focus(), (tk.Entry, tk.Text)):
+            return None
+        if self.sel is not None and self.sel in self.items and self.sel.enabled and self.sel.command:
+            self.sel.command()
+        return "break"
+
+    def _key_esc(self, _event=None):
+        if self._modal is not None:
+            self._close_modal(None)
+        elif self.back is not None:
+            self.back()
+        return "break"
+
+    def _entry_nav(self, step):
+        self._refresh_paths()
+        self._move(step)
+        return "break"
+
+    def _entry_focus(self, key):
+        item = self._item("field_" + key)
+        if item is not None and item is not self.sel:
+            self._select(item, focus=False)
+
+    def _item_at(self, x, y) -> Item | None:
+        """O item sob o ponto (x, y) do canvas, ou None (area vazia, borda, item desligado ou sem area de mouse)."""
+        for item in list(self.items):
+            hit = getattr(item, "hit", None)
+            if hit and item.enabled and hit[0] <= x <= hit[2] and hit[1] <= y <= hit[3]:
+                return item
+        return None
+
+    def _mouse_move(self, event):
+        item = self._item_at(event.x, event.y)
+        self.c.configure(cursor="hand2" if item is not None else "")
+        if item is not None and item is not self.sel and not isinstance(self._focus(), tk.Entry):
+            self._select(item)
+
+    def _mouse_click(self, event):
+        item = self._item_at(event.x, event.y)
+        if item is None:
+            return
+        self._select(item)
+        if item in self.items and item.enabled and item.command:    # a tela pode ter mudado no meio do caminho
+            item.command()
+
+    # ------------------------------------------------------------------ telas
+    def _later(self, ms, func):
+        """after() que vale so para a tela atual (cancelado na troca de tela)."""
+        job = self.after(ms, func)
+        self._jobs.append(job)
+        return job
+
+    def _show(self, name, glitch=True, select=None, **kw):
+        c = self.c
+        self._close_modal(None, notify=False)
+        for job in self._jobs:
+            with contextlib.suppress(Exception):
+                self.after_cancel(job)
+        self._jobs = []
+        if self._fx_job is not None:
+            self.after_cancel(self._fx_job)
+            self._fx_job, self._fx_dx = None, 0
+        c.delete("fx")
+        c.delete("barfx")
+        c.delete("scr")
+        self.items, self.sel, self.ids, self.back = [], None, {}, None
+        self._ensure_input()
+        self.screen, self.screen_kw = name, kw
+        default = getattr(self, "_scr_" + name)(**kw)
+        c.focus_set()
+        self._select(self._item(select) or self._item(default))
+        self._update_help()
+        self._draw_progress(force=True)
+        if glitch and self.fx:
+            self._glitch(0)
+
+    def _open(self, name, **kw):
+        """Abre uma subtela (opcoes, guia, detalhes); o VOLTAR dela traz de volta para a tela de agora."""
+        if self.screen not in ("options", "guide", "log"):
+            self._ret = (self.screen, dict(self.screen_kw), self.sel.key if self.sel is not None else None)
+        self._show(name, **kw)
+
+    def _back(self):
+        ret, self._ret = self._ret, None
+        if ret is None:
+            self._show_main()
+        else:
+            self._show(ret[0], select=ret[2], **ret[1])
+
+    def _glitch(self, frame):
+        """Troca de tela: a imagem treme por um instante e uma faixa de chuvisco desce."""
+        c = self.c
+        shifts = (5, -8, 3, 0)
+        c.delete("fx")
+        if self._fx_dx:
+            c.move("scr", -self._fx_dx, 0)
+            self._fx_dx = 0
+        if frame >= len(shifts):
+            self._fx_job = None
+            return
+        self._fx_dx = px(shifts[frame])
+        if self._fx_dx:
+            c.move("scr", self._fx_dx, 0)
+        y = int(self.H * (frame + 0.6) / len(shifts)) + random.randint(-px(20), px(20))
+        self.noise(y, y + px(14), random.random(), tags=("fx",), count=22)
+        self._fx_job = self.after(45, lambda: self._glitch(frame + 1))
+
+    def _tick(self):
+        """Pisca o ponto do REC e o ">" do item escolhido."""
+        if self.fx:
+            self._blink = not self._blink
+            self.c.itemconfigure(self._rec, fill=RED if self._blink else RED_OFF)
+            if self.sel is not None:
+                self.c.itemconfigure(self.sel.cur, state="normal" if self._blink else "hidden")
+        self._tick_job = self.after(530, self._tick)
+
+    # ---- menu
+    def _scr_menu(self):
+        p, W = px, self.W
+        cx = W // 2
+        for dx, color in ((-p(3), GHOST_R), (p(3), GHOST_B), (0, WHITE)):
+            self.T(cx + dx, p(196), "CHAPTER 2 · PT-BR", "title", color, "c")
+        self.T(cx, p(238), "DUBLAGEM · LEGENDAS · MENUS EM PORTUGUÊS DO BRASIL", "body", GRAY, "c")
+        self.T(cx, p(266), f"MOD DE FÃ, NÃO OFICIAL · V{__version__}", "small", MID, "c")
+        entries = [
+            ("install", "INSTALAR DUBLAGEM", self._install, self._install_help),
+            ("uninstall", "DESINSTALAR", self._uninstall, TIP_UNINSTALL),
+            ("options", "OPÇÕES", lambda: self._open("options"), TIP_OPTIONS),
+            ("howto", "COMO BAIXAR A VERSÃO DUBLADA", lambda: self._open("guide"), TIP_HOWTO),
+            ("quit", "SAIR", self._on_close, TIP_QUIT),
+        ]
+        width = max(self.width_of(text, "menu") for _k, text, _c, _h in entries)
+        x0 = cx - width // 2
+        for i, (key, text, command, tip) in enumerate(entries):
+            self.action(key, x0, p(336) + i * p(PITCH["menu"]), text, command, "menu", tip, fixed=width)
+        left, right = x0 + 2 * M["menu"].cell, x0 + width
+        for i, (key, label) in enumerate((("game", "JOGO NA STEAM"), ("depot", "VERSÃO DUBLADA (2024)"))):
+            yb = p(578) + i * p(PITCH["body"])
+            self.T(left, yb, label, "body", GRAY)
+            self.ids["dots_" + key] = (self.T(left + F["body"].measure(label), yb, "", "body", FAINT), len(label),
+                                       (right - left) // M["body"].cell)
+            self.ids["state_" + key] = self.T(right, yb, "", "body", GRAY, "e")
+        self.help_area(p(644), 2)
+        self.hints(HINT_MENU)
+        self.back = lambda: self._select(self._item("quit"))
+        self._paint_paths()
+        return "install"
+
+    def _install_help(self):
+        if self.game_ok and self.depot_ok:
+            return TIP_INSTALL
+        if self.detecting:
+            return "Procurando as pastas nas bibliotecas da Steam…"
+        return self._path_hint()
+
+    def _path_state(self, ok, value) -> tuple[str, str]:
+        if ok:
+            return "OK", GREEN
+        if self.detecting and not value:
+            return "PROCURANDO…", GRAY
+        return ("NÃO ENCONTRADO" if not value else "PASTA INCORRETA"), RED
+
+    def _path_hint(self) -> tuple[str, str]:
+        game, depot = self.var_game.get().strip(), self.var_depot.get().strip()
+        if self.game_ok and self.depot_ok:
+            return "As duas pastas foram encontradas. Tudo pronto: volte ao menu e escolha INSTALAR DUBLAGEM.", GRAY
+        if self.detecting and not (game and depot):
+            return "Procurando as pastas nas bibliotecas da Steam…", GRAY
+        if not self.game_ok:
+            return (("Não achei o Chapter 2 nessa pasta. Escolha a pasta “Poppy Playtime” "
+                     "(dentro de steamapps\\common).") if game else
+                    "Não achei o jogo sozinho. Em OPÇÕES, use PROCURAR e escolha a pasta “Poppy Playtime”."), RED_SOFT
+        return (("Não achei a versão de 2024 nessa pasta. Escolha a pasta “depot_1817491”.") if depot else
+                "Falta a versão dublada: são cerca de 9 GB, baixados pela própria Steam. "
+                "Veja o passo a passo em COMO BAIXAR A VERSÃO DUBLADA."), RED_SOFT
+
+    def _paint_paths(self):
+        """Atualiza o que a tela atual mostra sobre as duas pastas."""
+        c = self.c
+        states = {"game": self._path_state(self.game_ok, self.var_game.get().strip()),
+                  "depot": self._path_state(self.depot_ok, self.var_depot.get().strip())}
+        for key, (text, color) in states.items():
+            if "state_" + key in self.ids:
+                c.itemconfigure(self.ids["state_" + key], text=text, fill=color)
+            if "dots_" + key in self.ids:                   # pontilhado entre o nome e o estado (menu)
+                item_id, used, total = self.ids["dots_" + key]
+                c.itemconfigure(item_id, text=" " + "." * max(0, total - used - len(text) - 2))
+        if "hint" in self.ids:
+            text, color = self._path_hint()
+            lines = wrap_text(text, "small", self.ids["hint_width"])
+            for i, item_id in enumerate(self.ids["hint"]):
+                c.itemconfigure(item_id, text=lines[i] if i < len(lines) else "", fill=color)
+        self._update_help()
+
+    # ---- opcoes
+    def _scr_options(self):
+        p, c, W = px, self.c, self.W
+        self.heading("OPÇÕES")
+        x, cell = p(60), M["act"].cell
+        tx, right = x + 2 * cell, W - p(60)
+        yb = p(178)
+        self.T(tx, yb, "[X] DUBLAGEM E TEXTOS PT-BR", "act", MID)
+        self.T(right, yb, "SEMPRE LIGADA", "small", GRAY, "e")
+        for i, (key, label, var, tip) in enumerate((("subs", "LEGENDAS NAS FALAS", self.var_subs, TIP_SUBS),
+                                                    ("ue4ss", "LANTERNA (UE4SS) — TECLA F", self.var_ue4ss, TIP_UE4SS))):
+            item = self.action(key, x, yb + (i + 1) * p(38), "", None, "act", tip)
+            item.command = lambda it=item, v=var, lb=label: (v.set(not v.get()), self._paint_toggle(it, v, lb))
+            self._paint_toggle(item, var, label)
+        browse_w = self.width_of("PROCURAR")
+        field_w = right - tx - browse_w - p(22)
+        for i, (key, label, tip, browse, browse_tip) in enumerate((
+                ("game", "JOGO NA STEAM", TIP_GAME, self._browse_game, TIP_BROWSE_GAME),
+                ("depot", "VERSÃO DUBLADA (DEPOT DE 2024)", TIP_DEPOT, self._browse_depot, TIP_BROWSE_DEPOT))):
+            yb = p(322) + i * p(92)
+            frame, entry = self.fields[key]
+            self.T(tx, yb, label, "body", GRAY)
+            self.ids["state_" + key] = self.T(right, yb, "", "body", GRAY, "e")
+            top = yb + p(12)
+            c.create_window(tx, top, anchor="nw", window=frame, width=field_w, tags=("scr", "win"))
+            base = top + frame.winfo_reqheight() // 2 + M["act"].cap // 2
+            item = Item("field_" + key, "", None, "act", x, base, tip, "entry")
+            item.widget, item.frame, item.tags = entry, frame, ("scr",)
+            item.cur = self.T(x, base, ">", "act", WHITE)
+            c.itemconfigure(item.cur, state="hidden")
+            frame.configure(highlightbackground=DIM, highlightcolor=DIM)
+            self.items.append(item)
+            self.action("browse_" + key, right - browse_w, base, "PROCURAR", browse, "act", browse_tip)
+        self.ids["hint_width"] = right - tx
+        self.ids["hint"] = [self.T(tx, p(500) + i * p(PITCH["small"]), "", "small", GRAY) for i in range(2)]
+        self.action("back", x, p(576), "VOLTAR", self._back, "act", "Volta para o menu.")
+        self.help_area(p(622), 3)
+        self.hints(HINT_SUB)
+        self.back = self._back
+        self._paint_paths()
+        return "subs"
+
+    def _paint_toggle(self, item, var, label):
+        self.set_text(item, ("[X] " if var.get() else "[ ] ") + label)
+
+    # ---- guia: como baixar
+    def _scr_guide(self):
+        p, c, W = px, self.c, self.W
+        x, right = p(60), W - p(60)
+        cell = M["act"].cell
+        tx = x + 4 * cell
+        y = self.heading("COMO BAIXAR A VERSÃO DUBLADA", p(110)) + p(32)
+        y = self.para(x, y, HOWTO_INTRO, "body", GRAY, right - x)
+        for number, (title, text, code) in enumerate(HOWTO_STEPS, 1):
+            y += p(14)
+            self.tag(x, y, str(number), "act")
+            self.T(tx, y, title.upper(), "act", WHITE)
+            y += p(30)
+            if text:
+                y = self.para(tx, y, text, "body", GRAY, right - tx)
+            if code == installer.DEFAULT_DEPOT:
+                self.T(tx, y, code, "body", WHITE)
+                y += p(PITCH["body"])
+            elif code:
+                y += p(8)
+                width = F["act"].measure(code) + 2 * cell
+                top, bottom = y - M["act"].cap - p(9), y + p(9)
+                c.create_rectangle(tx, top, tx + width, bottom, fill=FIELD, outline=DIM, width=max(1, p(1)),
+                                   tags=("scr",))
+                self.T(tx + cell, y, code, "act", WHITE)
+                ax = tx + width + p(20)
+                item = self.action(f"copy{number}", ax, y, "COPIAR", None, "act")
+                item.command = lambda it=item, value=code: self._copy(it, value)
+                if code == STEAM_CONSOLE_URL:
+                    self.action("console", ax + self.width_of("COPIADO") + p(16), y, "ABRIR CONSOLE",
+                                lambda: open_path(STEAM_CONSOLE_URL), "act")
+                y += p(34)
+        self.para(x, y + p(12), HOWTO_NOTE, "small", MID, right - x)
+        yb = self.H - p(72)
+        self.action("again", x, yb, "JÁ BAIXEI, PROCURAR DE NOVO", self._search_again, "act")
+        self.action("back", x + self.width_of("JÁ BAIXEI, PROCURAR DE NOVO") + p(28), yb, "VOLTAR", self._back, "act")
+        self.hints(HINT_SUB)
+        self.back = self._back
+        return "copy1"
+
+    def _copy(self, item: Item, value: str):
+        copy_text(self, value)
+        self.set_text(item, "COPIADO")
+        self._later(1500, lambda: self.set_text(item, "COPIAR"))
+
+    def _search_again(self):
+        self._ret = None
+        self._show("menu")
+        self._detect()
+
+    # ---- instalando
+    def _scr_installing(self, action):
+        p, c, W = px, self.c, self.W
+        cx = W // 2
+        dy = 0 if self.log_visible else p(84)               # com os detalhes fechados, o conjunto fica no meio
+        self.T(cx, dy + p(168), "INSTALANDO" if action == "install" else "DESINSTALANDO", "h1", WHITE, "c")
+        self.ids["status"] = self.T(cx, dy + p(236), "", "act", WHITE, "c")
+        bw, gap, bh = p(16), p(4), p(30)
+        total = BLOCKS * (bw + gap) - gap
+        pct = 5 * M["act"].cell
+        x0, top = cx - (total + pct) // 2, dy + p(268)
+        self.ids["blocks"] = [c.create_rectangle(x0 + i * (bw + gap), top, x0 + i * (bw + gap) + bw, top + bh,
+                                                 fill=DIM, outline="", stipple="gray25", tags=("scr",))
+                              for i in range(BLOCKS)]
+        self.ids["filled"] = 0
+        self.ids["pct"] = self.T(x0 + total + pct, top + bh - (bh - M["act"].cap) // 2, "0%", "act", WHITE, "e")
+        self.T(cx, dy + p(352), "NÃO FECHE O INSTALADOR NEM ABRA O JOGO ATÉ TERMINAR.", "small", GRAY, "c")
+        label = "OCULTAR DETALHES" if self.log_visible else "DETALHES"
+        self.action("details", cx - F["act"].measure(label) // 2 - 2 * M["act"].cell, dy + p(408), label,
+                    self._toggle_log, "act")
+        if self.log_visible:
+            self._place_log(p(436), self.H - p(62))
+        self._paint_status()
+        return None
+
+    def _place_log(self, top, bottom):
+        x = px(60)
+        self.c.create_window(x, top, anchor="nw", window=self.log_frame, width=self.W - 2 * x, height=bottom - top,
+                             tags=("scr", "win", "logwin"))
+        self.txt.see("end")
+
+    def _toggle_log(self):
+        """Mostra ou esconde os detalhes na tela "instalando"."""
+        self.log_visible = not self.log_visible
+        self._show("installing", glitch=False, select="details", **self.screen_kw)
+
+    def _paint_status(self):
+        if "status" not in self.ids:
+            return
+        text = (self.status_text or "Preparando…").upper()
+        room = (self.W - px(120)) // M["act"].cell
+        if len(text) > room:
+            text = text[:room - 1] + "…"
+        self.c.itemconfigure(self.ids["status"], text=text)
+
+    def _draw_progress(self, force=False):
+        """Barra de blocos, porcentagem e contador de fita, a partir do valor mostrado (0..1)."""
+        c, value = self.c, self.progress_value
+        seconds = int(value * TAPE_SECONDS + 0.5)
+        c.itemconfigure(self._counter, text=f"SP {seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}")
+        blocks = self.ids.get("blocks")
+        if not blocks:
+            return
+        filled = min(BLOCKS, int(value * BLOCKS + 1e-6))
+        if force or filled != self.ids["filled"]:
+            for i, block in enumerate(blocks):
+                if i < filled:
+                    c.itemconfigure(block, fill=WHITE, stipple="")
+                else:
+                    c.itemconfigure(block, fill=DIM, stipple="gray25")
+            self.ids["filled"] = filled
+        c.itemconfigure(self.ids["pct"], text=f"{int(round(value * 100))}%")
+
+    def _set_progress(self, fraction, instant=False):
+        self.progress_target = max(0.0, min(1.0, float(fraction)))
+        if instant:
+            self.progress_value = self.progress_target
+            self._draw_progress()
+        elif self._anim_job is None:
+            self._anim_job = self.after(33, self._animate)
+
+    def _animate(self):
+        """A barra anda suavemente ate o valor pedido."""
+        self._anim_job = None
+        gap = self.progress_target - self.progress_value
+        if abs(gap) < 0.002:
+            self.progress_value = self.progress_target
+        else:
+            self.progress_value += gap * 0.3
+            self._anim_job = self.after(33, self._animate)
+        self._draw_progress()
+
+    # ---- concluido
+    def _scr_done(self, action, result):
+        p, c, W = px, self.c, self.W
+        cx, x, right = W // 2, p(60), W - p(60)
+        result = result or {}
+        warnings = int(result.get("warnings", 0))
+        install = action == "install"
+        self.T(cx, p(124), "FITA GRAVADA COM SUCESSO" if install else "FITA APAGADA COM SUCESSO", "h1", WHITE, "c")
+        if install:
+            done = ["DUBLAGEM", "VÍDEOS", "MENUS"] + (["LEGENDAS"] if result.get("subtitles", True) else []) \
+                + (["LANTERNA"] if result.get("ue4ss") else [])
+            cell = M["body"].cell
+            xx = cx - (sum(len(name) + 3 for name in done) + 3 * (len(done) - 1)) * cell // 2
+            for i, name in enumerate(done):
+                if i:
+                    self.T(xx, p(162), " · ", "body", DIM)
+                    xx += 3 * cell
+                self.T(xx, p(162), name, "body", GRAY)
+                self.T(xx + (len(name) + 1) * cell, p(162), "OK", "body", GREEN)
+                xx += (len(name) + 3) * cell
+            y = p(192)
+            if warnings:
+                self.T(cx, y, "Terminou com um aviso: veja em DETALHES.", "small", RED_SOFT, "c")
+            y = p(234)
+            self.tag(x, y, "FALTA UM PASSO (UMA VEZ SÓ)", "body")
+            y = self.para(x, y + p(34), "Na Steam, clique com o botão direito em Poppy Playtime > Propriedades > Geral > "
+                          "Opções de inicialização e escreva:", "body", GRAY, right - x)
+            y = self._code_row(x, y + p(14), installer.CULTURE_OPTION, copy=True)
+            y = self.para(x, y + p(4), "Sem isso os textos ficam em inglês (a dublagem e os vídeos já saem em português).",
+                          "small", MID, right - x)
+            notes = ["Os vídeos originais ficaram guardados na pasta PTBR_Backup, dentro da pasta do jogo.",
+                     "Para recuperar espaço, você já pode apagar a pasta depot_1817491 (cerca de 9 GB).",
+                     "Para desfazer tudo, abra este instalador e escolha DESINSTALAR."]
+            if result.get("ue4ss"):
+                notes.insert(0, "Teclas: F = lanterna, F8 = limite de FPS, F10 = console do jogo.")
+            y += p(20)
+            self.tag(x, y, "BOM SABER", "body")
+            y += p(32)
+            for note in notes:
+                self.T(x, y, "-", "small", DIM)
+                y = self.para(x + 2 * M["small"].cell, y, note, "small", GRAY, right - x - 2 * M["small"].cell)
+            first = [("play", "JOGAR", self._play, "Abre o Poppy Playtime pela Steam."),
+                     ("folder", "ABRIR PASTA", self._open_game_folder, "Abre a pasta do jogo no Explorador de Arquivos."),
+                     ("quit", "SAIR", self._on_close, TIP_QUIT)]
+        else:
+            self.T(cx, p(162), "O mod foi removido e os vídeos originais voltaram para o lugar.", "body", GRAY, "c")
+            if warnings:
+                self.T(cx, p(192), "Terminou com um aviso: veja em DETALHES.", "small", RED_SOFT, "c")
+            y = p(250)
+            self.tag(x, y, "SÓ MAIS UM DETALHE", "body")
+            y = self.para(x, y + p(34), "Na Steam, apague o texto abaixo das Opções de inicialização do jogo "
+                          "(botão direito em Poppy Playtime > Propriedades > Geral):", "body", GRAY, right - x)
+            self._code_row(x, y + p(14), installer.CULTURE_OPTION, copy=False)
+            first = [("quit", "SAIR", self._on_close, TIP_QUIT),
+                     ("folder", "ABRIR PASTA", self._open_game_folder, "Abre a pasta do jogo no Explorador de Arquivos.")]
+        yb = self.H - p(118)
+        xx = x
+        for key, text, command, tip in first:
+            self.action(key, xx, yb, text, command, "act", tip)
+            xx += self.width_of(text) + p(22)
+        xx = right - self.width_of("DETALHES")
+        self.action("menu", xx - p(22) - self.width_of("MENU"), yb, "MENU", self._show_main, "act", "Volta para o menu.")
+        self.action("details", xx, yb, "DETALHES", lambda: self._open("log"), "act",
+                    "Mostra tudo o que o instalador fez, passo a passo.")
+        self.help_area(self.H - p(76), 1)
+        self.hints(HINT_SUB)
+        self.back = self._show_main
+        return "play" if install else "quit"
+
+    def _code_row(self, x, yb, code, copy=True):
+        """Um comando numa moldura, com o COPIAR ao lado; devolve a linha de base do que vem depois."""
+        c, cell = self.c, M["act"].cell
+        width = max(F["act"].measure(code) + 2 * cell, px(360))
+        c.create_rectangle(x, yb - M["act"].cap - px(9), x + width, yb + px(9), fill=FIELD, outline=DIM,
+                           width=max(1, px(1)), tags=("scr",))
+        self.T(x + cell, yb, code, "act", WHITE)
+        if copy:
+            item = self.action("copy", x + width + px(20), yb, "COPIAR", None, "act",
+                               "Copia o texto para você colar nas Opções de inicialização do jogo, na Steam.")
+            item.command = lambda: self._copy(item, code)
+        return yb + px(40)
+
+    # ---- erro
+    def _scr_error(self, action, error, result=None):
+        p, c, W = px, self.c, self.W
+        x, right = p(60), W - p(60)
+        title, tips, howto = explain_error(error)
+        partial = isinstance(error, installer.UE4SSFailed)
+        message = str(error) if isinstance(error, installer.InstallError) else f"{type(error).__name__}: {error}"
+        # a cara de fita desalinhada: chuvisco em cima e embaixo, "TRACKING" e o titulo com fantasmas de cor
+        self.noise(p(74), p(92), 7, tags=("scr", "noise"))
+        self.noise(self.H - p(68), self.H - p(56), 11, tags=("scr", "noise"), count=18)
+        self.tag(x, p(134), "TRACKING", "small", bg=RED)
+        self.T(x + F["small"].measure("TRACKING") + 3 * M["small"].cell, p(134),
+               "ERRO NA GRAVAÇÃO" if not partial else "GRAVAÇÃO INCOMPLETA", "small", RED)
+        lines = wrap_text(title.upper(), "menu", right - x)
+        y = p(180)
+        for line in lines:
+            for dx, color, kind in ((-p(3), GHOST_R, "ghost_r"), (p(3), GHOST_B, "ghost_b"), (0, WHITE, "")):
+                self.T(x + dx, y, line, "menu", color, tags=("scr", kind) if kind else ("scr",))
+            y += p(PITCH["menu"])
+        y = self.para(x, y - p(12), "Nada foi perdido. Veja abaixo o que aconteceu e como resolver." if not partial else
+                      "O principal deu certo. Veja abaixo como resolver o que faltou.", "body", GRAY, right - x)
+        yb = self.H - p(92)                                 # a linha das acoes, no pe da tela
+        tip_lines = sum(len(wrap_text(tip, "body", right - x - 2 * M["body"].cell)) for tip in tips)
+        y += p(22)
+        # linhas que sobram para a mensagem, depois de reservar o lugar das dicas
+        room = (yb - p(46) - (y + p(34)) - p(54)) // p(PITCH["body"]) - (tip_lines - 1)
+        self.tag(x, y, "O QUE ACONTECEU", "body")
+        y = self.para(x, y + p(34), message, "body", WHITE, right - x, limit=max(2, min(6, room)),
+                      more="… (o texto completo está em DETALHES)")
+        y += p(20)
+        self.tag(x, y, "O QUE FAZER", "body")
+        y += p(34)
+        for tip in tips:
+            self.T(x, y, "-", "body", DIM)
+            y = self.para(x + 2 * M["body"].cell, y, tip, "body", WHITE, right - x - 2 * M["body"].cell)
+        self.action("retry", x, yb, "VOLTAR E TENTAR DE NOVO", self._show_main, "act")
+        xx = x + self.width_of("VOLTAR E TENTAR DE NOVO") + p(18)
+        if howto:
+            self.action("howto", xx, yb, "COMO BAIXAR A VERSÃO DUBLADA", lambda: self._open("guide"), "act")
+        else:
+            self.action("help", xx, yb, "PEDIR AJUDA", lambda: open_path(REPO_URL + "/issues"), "act")
+        self.action("details", right - self.width_of("DETALHES"), yb, "DETALHES", lambda: self._open("log"), "act")
+        self.hints(HINT_SUB)
+        self.back = self._show_main
+        if self.fx:
+            self._later(2600, self._error_jitter)
+        return "retry"
+
+    def _error_jitter(self, phase=0):
+        """De vez em quando os fantasmas de cor do titulo escorregam por um instante."""
+        c, d = self.c, px(5)
+        if phase == 0:
+            c.move("ghost_r", -d, 0)
+            c.move("ghost_b", d, 0)
+            self._later(110, lambda: self._error_jitter(1))
+        else:
+            c.move("ghost_r", d, 0)
+            c.move("ghost_b", -d, 0)
+            self._later(random.randint(2200, 3600), self._error_jitter)
+
+    # ---- detalhes (tela cheia)
+    def _scr_log(self):
+        p = px
+        y = self.heading("DETALHES")
+        self._place_log(y + p(18), self.H - p(118))
+        yb = self.H - p(76)
+        item = self.action("copy", p(60), yb, "COPIAR", None, "act")
+        item.command = lambda: self._copy(item, self.txt.get("1.0", "end-1c"))
+        self.action("back", p(60) + self.width_of("COPIADO") + p(22), yb, "VOLTAR", self._back, "act")
+        self.hints(HINT_SUB)
+        self.back = self._back
+        return "back"
+
+    # ---- pergunta / aviso por cima da tela
+    def _ask(self, title, message, buttons, on_result=None, tone=WHITE, default=0):
+        """Quadro por cima da tela. `buttons` = [(texto, valor), ...]; on_result(valor) (None = Esc)."""
+        self._close_modal(None, notify=False)
+        c, p = self.c, px
+        width = p(660)
+        lines = wrap_text(message, "body", width - p(80))
+        height = p(64) + p(40) + len(lines) * p(PITCH["body"]) + p(84)
+        x0, y0 = (self.W - width) // 2, (self.H - height) // 2
+        c.itemconfigure("win", state="hidden")              # campos e detalhes ficariam por cima do quadro
+        saved = (self.items, self.sel, self.back)
+        self.items, self.sel = [], None
+        tags = ("modal",)
+        c.create_rectangle(0, 0, self.W, self.H, fill=BLACK, outline="", stipple="gray75", tags=tags)
+        c.tag_raise("osd")                                  # REC, PLAY, contador e data continuam nitidos
+        c.create_rectangle(x0, y0, x0 + width, y0 + height, fill=BLACK, outline=WHITE, width=max(2, p(2)), tags=tags)
+        self.T(x0 + p(40), y0 + p(64), title, "act", tone, tags=tags)
+        y = y0 + p(64) + p(40)
+        for line in lines:
+            self.T(x0 + p(40), y, line, "body", GRAY, tags=tags)
+            y += p(PITCH["body"])
+        xx = x0 + width - p(40)
+        made = []
+        for label, value in reversed(buttons):
+            xx -= self.width_of(label)
+            made.append(self.action("modal_" + label, xx, y0 + height - p(36), label,
+                                    lambda v=value: self._close_modal(v), "act", tags=tags))
+            xx -= p(20)
+        self.items.reverse()
+        self._modal = {"saved": saved, "callback": on_result}
+        self.back = lambda: self._close_modal(None)
+        self._select(self.items[min(default, len(self.items) - 1)])
+
+    def _close_modal(self, value, notify=True):
+        modal, self._modal = self._modal, None
+        if modal is None:
+            return
+        c = self.c
+        c.delete("modal")
+        c.delete("barfx")
+        c.tag_raise("osd", "bg")                            # de volta para baixo do conteudo da tela
+        self._ensure_input()
+        self.items, self.sel, self.back = modal["saved"]
+        c.itemconfigure("win", state="normal")
+        if notify:
+            if self.sel is not None:
+                self._paint(self.sel, True)
+                (self.sel.widget if self.sel.kind == "entry" and self.sel.widget is not None else c).focus_set()
+            if modal["callback"] is not None:
+                modal["callback"](value)
+
+    # ------------------------------------------------------------------ detalhes (log)
     def _append(self, text, tag=None):
         self.txt.configure(state="normal")
         self.txt.insert("end", text + "\n", (tag,) if tag else ())
         self.txt.see("end")
         self.txt.configure(state="disabled")
 
-    def _copy_log(self):
-        copy_text(self, self.txt.get("1.0", "end-1c"))
-        self.btn_copy_log.set_text("Copiado ✓")
-        self.after(1500, lambda: self.btn_copy_log.set_text("Copiar"))
-
     def _log(self, kind, text):
         """Chamado pela thread de trabalho: so enfileira."""
         self.events.put(("log", kind, text))
+
+    def _keep_on_screen(self):
+        left, top, right, bottom = _work_area(self)
+        width, height = self.winfo_reqwidth(), self.winfo_reqheight() + px(40)        # + barra de titulo
+        x = left + (right - left - width) // 2
+        y = top + max(0, (bottom - top - height) // 2)
+        self.geometry(f"+{max(left, x)}+{max(top, y)}")
 
     # ------------------------------------------------------------------ fila de eventos
     def _poll(self):
@@ -1123,35 +1496,41 @@ class App(tk.Tk):
                     else:
                         self._append("   " + text if text else "")
                 elif event[0] == "progress":
-                    self.bar.set(event[1])
+                    self._set_progress(event[1])
                 elif event[0] == "status":
-                    self.lbl_status.configure(text=event[1], fg=TEXT)
+                    self.status_text = event[1]
+                    self._paint_status()
                 elif event[0] == "detected":
                     self._detected(event[1], event[2])
                 elif event[0] == "finished":
                     self._finished(*event[1:])
         except queue.Empty:
             pass
-        self.after(60, self._poll)
+        self._poll_job = self.after(60, self._poll)
 
-    def _set_busy(self, busy):
-        self.busy = busy
-        for widget in (self.field_game, self.field_depot, self.btn_game, self.btn_depot, self.chk_subs,
-                       self.chk_ue4ss, self.btn_install, self.btn_uninstall):
-            widget.set_enabled(not busy)
+    def _notice(self, title, message, tone=WHITE):
+        self._ask(title, message, [("ENTENDI", True)], tone=tone)
 
     def _on_close(self):
         if self.busy:
-            Dialog.ask(self, "Ainda estou trabalhando", "Espere terminar antes de fechar: interromper agora "
-                       "poderia deixar a instalação pela metade.", [("Entendi", "primary", True)], "warn", "!")
+            self._notice("AINDA ESTOU TRABALHANDO", "Espere terminar antes de fechar: interromper agora "
+                         "poderia deixar a instalação pela metade.")
             return
         self.destroy()
 
+    def destroy(self):
+        for job in [getattr(self, "_poll_job", None), getattr(self, "_tick_job", None), self._fx_job, self._anim_job,
+                    self._validate_job] + self._jobs:
+            if job is not None:
+                with contextlib.suppress(Exception):
+                    self.after_cancel(job)
+        super().destroy()
+
     def report_callback_exception(self, exc, val, tb):
+        self._ensure_input()
         self._append("".join(traceback.format_exception(exc, val, tb)), "error")
         with contextlib.suppress(Exception):
-            Dialog.ask(self, "Erro inesperado", f"{val}\n\nOs detalhes estão no quadro Detalhes.",
-                       [("Fechar", "secondary", True)], "bad", "✕")
+            self._notice("ERRO INESPERADO", f"{val}\n\nO texto completo está em DETALHES.", RED)
 
     # ------------------------------------------------------------------ pastas
     def _detect(self):
@@ -1177,9 +1556,9 @@ class App(tk.Tk):
         if depot and not installer.resolve_ch2_dir(self.var_depot.get(), installer.DEPOT_PAK_REL):
             self.var_depot.set(depot)
         self._append("Jogo encontrado: " + game if game else
-                     "Não encontrei o jogo sozinho: use \"Procurar…\" e escolha a pasta \"Poppy Playtime\".")
+                     "Não encontrei o jogo sozinho: em OPÇÕES, use PROCURAR e escolha a pasta \"Poppy Playtime\".")
         self._append("Versão dublada encontrada: " + depot if depot else
-                     "Não encontrei a versão dublada (depot de 2024): veja \"Como baixar a versão dublada\".")
+                     "Não encontrei a versão dublada (depot de 2024): veja COMO BAIXAR A VERSÃO DUBLADA.")
         if self.target_root:
             self._append(f"MODO DE TESTE: instala e desinstala em {self.target_root}", "note")
         self._refresh_paths()
@@ -1187,6 +1566,39 @@ class App(tk.Tk):
         if auto and self.target_root:
             self.options.selftest_auto = None
             self.after(900, self._install if auto == "install" else lambda: self._uninstall(confirm=False))
+        keys = getattr(self.options, "selftest_keys", None)
+        if keys and self.target_root:                       # so em modo de teste: nunca mexe no jogo de verdade
+            self.options.selftest_keys = None
+            self._run_keys([token.strip() for token in keys.split(",") if token.strip()])
+        walk = getattr(self.options, "selftest_walk", None)
+        if walk and self.target_root:
+            self.options.selftest_walk = None
+            self.after(300, lambda: self._run_walk(walk))
+
+    def _run_walk(self, out_dir):
+        try:
+            self.walk_code = _walk(self, out_dir)
+        finally:
+            self.destroy()
+
+    def _run_keys(self, tokens):
+        """Modo de teste: faz o que cada tecla da lista faria, uma a uma (um numero e uma espera em ms).
+        Chama direto a acao da tecla: o Tk descarta teclas simuladas quando a janela nao esta em primeiro plano."""
+        actions = {"Up": lambda: self._key_nav(-1), "Left": lambda: self._key_nav(-1),
+                   "Down": lambda: self._key_nav(1), "Right": lambda: self._key_nav(1),
+                   "Tab": lambda: self._key_nav(1, tab=True), "Return": self._key_ok, "space": self._key_ok,
+                   "Escape": self._key_esc}
+        while tokens:
+            token = tokens.pop(0)
+            if token.isdigit():
+                self.after(int(token), lambda: self._run_keys(tokens))
+                return
+            if token.startswith("@"):
+                item = self._item(token[1:])
+                if item is not None and item.enabled:
+                    self._select(item)
+            elif token in actions:
+                actions[token]()
 
     def _paths_changed(self, *_args):
         if self._validate_job is not None:
@@ -1194,54 +1606,27 @@ class App(tk.Tk):
         self._validate_job = self.after(250, self._refresh_paths)
 
     def _refresh_paths(self):
-        """Confere as duas pastas e atualiza as etiquetas, a dica e a frase do passo 3."""
+        """Confere as duas pastas e atualiza o que a tela mostra sobre elas."""
+        if self._validate_job is not None:
+            self.after_cancel(self._validate_job)
         self._validate_job = None
         game, depot = self.var_game.get().strip(), self.var_depot.get().strip()
         self.game_ok = bool(installer.resolve_ch2_dir(game, installer.STEAM_PAK_REL))
         self.depot_ok = bool(installer.resolve_ch2_dir(depot, installer.DEPOT_PAK_REL))
-        searching = self.detecting
-        for chip, ok, value, found, missing in (
-                (self.chip_game, self.game_ok, game, "✓  Encontrado", "✕  Não encontrado"),
-                (self.chip_depot, self.depot_ok, depot, "✓  Encontrada", "✕  Não encontrada")):
-            if ok:
-                chip.set("ok", found)
-            elif searching and not value:
-                chip.set("wait", "Procurando…")
-            else:
-                chip.set("bad", missing if not value else "✕  Pasta incorreta")
-        if self.game_ok and self.depot_ok:
-            hint, color = "As duas pastas foram encontradas. Pode seguir para o passo 3.", MUTED
-        elif searching and not (game and depot):
-            hint, color = "Procurando as pastas nas bibliotecas da Steam…", MUTED
-        elif not self.game_ok:
-            hint, color = (("Não achei o Chapter 2 nessa pasta. Escolha a pasta “Poppy Playtime” "
-                            "(dentro de steamapps\\common).") if game else
-                           "Não achei o jogo sozinho. Clique em Procurar… e escolha a pasta “Poppy Playtime”."), "#ffb3ba"
-        else:
-            hint, color = (("Não achei a versão de 2024 nessa pasta. Escolha a pasta “depot_1817491”.") if depot else
-                           "Falta a versão dublada: são cerca de 9 GB, baixados pela própria Steam. "
-                           "Veja o passo a passo no botão ao lado."), "#ffb3ba"
-        self.lbl_hint.configure(text=hint, fg=color)
-        both = self.game_ok and self.depot_ok
-        self.dot_paths.set("ok", "✓") if both else self.dot_paths.set("step", "1")
-        if not self.busy:
-            if both:
-                status, color = "Tudo pronto. Clique em Instalar.", TEXT
-            elif searching:
-                status, color = "Procurando as pastas…", MUTED
-            elif not self.game_ok:
-                status, color = "Falta a pasta do jogo (passo 1).", "#ffd866"
-            else:
-                status, color = "Falta a versão dublada (passo 1).", "#ffd866"
-            self.lbl_status.configure(text=status, fg=color)
+        self._paint_paths()
 
     def _browse(self, var, title):
         start = var.get().strip()
-        chosen = filedialog.askdirectory(parent=self, title=title, mustexist=True,
-                                         initialdir=start if os.path.isdir(start) else None)
+        self._dialog_open = True
+        try:
+            chosen = filedialog.askdirectory(parent=self, title=title, mustexist=True,
+                                             initialdir=start if os.path.isdir(start) else None)
+        finally:                            # aconteca o que acontecer, a janela volta a responder
+            self._dialog_open = False
+            self._ensure_input()
         if chosen:
             var.set(os.path.normpath(chosen))
-            self._refresh_paths()          # se a pasta nao servir, a etiqueta e a dica ja dizem por que
+            self._refresh_paths()          # se a pasta nao servir, o estado e a dica ja dizem por que
 
     def _browse_game(self):
         self._browse(self.var_game, "Escolha a pasta \"Poppy Playtime\" da Steam")
@@ -1249,73 +1634,28 @@ class App(tk.Tk):
     def _browse_depot(self):
         self._browse(self.var_depot, "Escolha a pasta \"depot_1817491\"")
 
-    # ------------------------------------------------------------------ guia: como baixar
-    def _show_howto(self):
-        if self._howto is not None and self._howto.winfo_exists():
-            self._howto.lift()
-            self._howto.focus_set()
-            return
-        win = self._howto = tk.Toplevel(self)
-        win.withdraw()
-        win.title("Como baixar a versão dublada")
-        win.configure(bg=BG)
-        win.transient(self)
-        win.resizable(False, False)
-        width = px(600)
-        body = tk.Frame(win, bg=BG)
-        body.pack(padx=px(22), pady=(px(18), px(18)))
-        tk.Frame(body, bg=BG, width=width, height=0).pack()
-        text_label(body, text="Como baixar a versão dublada", font=F["h1"], fg=TEXT, bg=BG).pack(anchor="w")
-        text_label(body, text=HOWTO_INTRO, font=F["ui"], fg=MUTED, bg=BG, justify="left",
-                 wraplength=width).pack(anchor="w", pady=(px(4), px(10)))
-        for number, (title, text, code) in enumerate(HOWTO_STEPS, 1):
-            card = Card(body, padx=14, pady=10)
-            card.pack(fill="x", pady=(0, px(8)))
-            head = tk.Frame(card.body, bg=CARD)
-            head.pack(fill="x")
-            Dot(head, "step", str(number), size=22).pack(side="left")
-            text_label(head, text=title, font=F["ui_b"], fg=TEXT, bg=CARD).pack(side="left", padx=(px(9), 0))
-            if text:
-                text_label(card.body, text=text, font=F["small"], fg=MUTED, bg=CARD, justify="left",
-                         wraplength=width - px(30)).pack(anchor="w", pady=(px(5), 0))
-            if code:
-                row = tk.Frame(card.body, bg=CARD)
-                row.pack(fill="x", pady=(px(7), 0))
-                if code == STEAM_CONSOLE_URL:
-                    Button(row, "Abrir o console", lambda: open_path(STEAM_CONSOLE_URL), kind="secondary", height=32,
-                           padx=12).pack(side="right", padx=(px(8), 0))
-                CodeBox(row, code, copy=code != installer.DEFAULT_DEPOT).pack(side="left", fill="x", expand=True)
-        text_label(body, text=HOWTO_NOTE, font=F["small"], fg=FAINT, bg=BG, justify="left",
-                 wraplength=width).pack(anchor="w", pady=(px(2), px(12)))
-        row = tk.Frame(body, bg=BG)
-        row.pack(fill="x")
-        Button(row, "Fechar", win.destroy, kind="secondary", height=38, minwidth=110).pack(side="right")
-        Button(row, "Já baixei, procurar de novo", lambda: (win.destroy(), self._detect()), kind="primary",
-               height=38).pack(side="right", padx=(0, px(10)))
-        win.bind("<Escape>", lambda _e: win.destroy())
-        win.update_idletasks()
-        left, top, right, bottom = _work_area(self)
-        x = self.winfo_rootx() + (self.winfo_width() - win.winfo_reqwidth()) // 2
-        y = self.winfo_rooty() + px(10)
-        x = max(left, min(x, right - win.winfo_reqwidth() - px(8)))
-        y = max(top, min(y, bottom - win.winfo_reqheight() - px(48)))
-        win.geometry(f"+{x}+{y}")
-        dark_titlebar(win)
-        win.deiconify()
-        win.focus_set()
-
     # ------------------------------------------------------------------ acoes
     def _start(self, action, func):
         """Roda func(log, progress, status) numa thread; o resultado volta pela fila."""
-        self._set_busy(True)
-        self.bar.set(0.0, instant=True)
-        self.dot_install.set("step", "3")
+        self.busy = True
+        self.status_text = ""
+        self._set_progress(0.0, instant=True)
+        self._ret = None
+        self._show("installing", action=action)
+        slow = float(getattr(self.options, "selftest_slow", 0) or 0) / 1000.0 if self.target_root else 0.0
+
+        last = [0.0]
+
+        def progress(fraction):
+            self.events.put(("progress", fraction))
+            if slow:                                        # modo de teste: da tempo de ver a barra andar
+                time.sleep(slow * 100.0 * max(0.0, min(1.0, fraction - last[0])))
+                last[0] = max(last[0], fraction)
 
         def work():
             error = result = None
             try:
-                result = func(self._log, lambda fraction: self.events.put(("progress", fraction)),
-                              lambda text: self.events.put(("status", text)))
+                result = func(self._log, progress, lambda text: self.events.put(("status", text)))
             except installer.InstallError as exc:
                 error = exc
             except Exception as exc:
@@ -1328,7 +1668,7 @@ class App(tk.Tk):
         if self.busy:
             return
         if not self.target_root and installer.is_game_running():
-            self._show_result("install", installer.GameRunning(), None)
+            self._show("error", action="install", error=installer.GameRunning(), result=None)
             return
         game, depot = self.var_game.get().strip(), self.var_depot.get().strip()
         subtitles, ue4ss = bool(self.var_subs.get()), bool(self.var_ue4ss.get())
@@ -1342,38 +1682,40 @@ class App(tk.Tk):
         if self.busy:
             return
         if not self.target_root and installer.is_game_running():
-            self._show_result("uninstall", installer.GameRunning(), None)
+            self._show("error", action="uninstall", error=installer.GameRunning(), result=None)
             return
-        if confirm and not self._confirm_uninstall():
+        if confirm:
+            self._confirm_uninstall(lambda yes: yes and self._uninstall(confirm=False))
             return
         game, target = self.var_game.get().strip(), self.target_root
         self._append("\n" + "-" * 60 + "\nDesinstalar")
         self._start("uninstall", lambda log, progress, status: installer.uninstall(
             game or None, target_root=target, log=log, progress=progress, status=status))
 
-    def _confirm_uninstall(self) -> bool:
-        return bool(Dialog.ask(self, "Desinstalar o mod?",
-                               "O mod PT-BR será removido e os vídeos originais voltam do backup.",
-                               [("Cancelar", "secondary", False), ("Desinstalar", "primary", True)], "info", "?"))
+    def _confirm_uninstall(self, on_result):
+        self._ask("DESINSTALAR O MOD?", "O mod PT-BR será removido e os vídeos originais voltam do backup.",
+                  [("CANCELAR", False), ("DESINSTALAR", True)], on_result)
 
     def _finished(self, action, error, result):
         if error is not None:
-            self._set_busy(False)
+            self.busy = False
             self._append("\nERRO: " + (str(error) if isinstance(error, installer.InstallError)
                                        else f"Erro inesperado: {type(error).__name__}: {error}"), "error")
-            self.lbl_status.configure(text="Não terminou. Veja o que fazer.", fg="#ff8a94")
-            self._show_result(action, error, result)
+            self._show("error", action=action, error=error, result=result)
+            if self.hidden and self._auto_exit:
+                self._hidden_exit(1)
             return
-        self.bar.set(1.0)
-        if action == "install":
-            self.dot_install.set("ok", "✓")
+        self._set_progress(1.0)
 
         def done():                 # a barra chega ao fim antes de a tela de resultado aparecer
-            self._set_busy(False)
-            self._show_result(action, None, result)
+            self.busy = False
+            self._set_progress(1.0, instant=True)
+            self._show("done", action=action, result=result)
+            if self.hidden and self._auto_exit:
+                self._hidden_exit(0)
         self.after(450, done)
 
-    # ------------------------------------------------------------------ tela de resultado
+    # ------------------------------------------------------------------ depois de terminar
     def _game_folder(self) -> str | None:
         if self.target_root:
             return self.target_root if os.path.isdir(self.target_root) else None
@@ -1383,127 +1725,337 @@ class App(tk.Tk):
     def _open_game_folder(self):
         folder = self._game_folder()
         if not folder or not open_path(folder):
-            Dialog.ask(self, "Não achei a pasta", "A pasta do jogo não está mais no lugar informado no passo 1.",
-                       [("Fechar", "secondary", True)], "warn", "!")
+            self._notice("NÃO ACHEI A PASTA", "A pasta do jogo não está mais no lugar informado em OPÇÕES.")
 
     def _play(self):
         if not open_path(STEAM_RUN_URL):
-            Dialog.ask(self, "Não consegui abrir a Steam", "Abra a Steam e inicie o Poppy Playtime por lá.",
-                       [("Fechar", "secondary", True)], "warn", "!")
+            self._notice("NÃO CONSEGUI ABRIR A STEAM", "Abra a Steam e inicie o Poppy Playtime por lá.")
 
     def _show_main(self):
-        self.view_result.grid_remove()
-        for child in self.view_result.winfo_children():
-            child.destroy()
-        self.view_main.grid()
-        self.bar.set(0.0, instant=True)
+        self._ret = None
+        self._set_progress(0.0, instant=True)       # a fita volta para o comeco
+        self._show("menu")
         self._refresh_paths()
 
-    def _show_result(self, action, error, result):
-        view = self.view_result
-        for child in view.winfo_children():
-            child.destroy()
-        self.view_main.grid_remove()
-        view.grid(row=0, column=0, sticky="nsew")
-        width = px(DESIGN_W - 40)
-        wrap = width - px(34)
 
-        buttons = tk.Frame(view, bg=BG)
-        buttons.pack(side="bottom", fill="x")
-        top = tk.Frame(view, bg=BG)
-        top.pack(side="top", fill="x", pady=(px(14), 0))
+def _walk(app, out_dir: str) -> int:
+    """Passe de teste da janela (so com --selftest-target). Passa por todas as telas e aciona todos os itens com
+    o mouse (eventos sinteticos no canvas) e com o teclado, clica nas areas vazias e nas bordas, repete tudo no
+    meio do chuvisco da troca de tela e com um quadro aberto. O que sai da janela (instalar, copiar, abrir pasta,
+    site ou Steam, escolher pasta, fechar) e trocado por imitacoes. Grava walk.json; devolve 0 se nada falhou."""
+    global copy_text, open_path
+    c, W, H = app.c, app.W, app.H
+    os.makedirs(out_dir, exist_ok=True)
+    errors, effects, reached = [], [], {}
+    count = {"passos": 0, "cliques": 0, "teclas": 0, "mouse_passando": 0, "trabalhos": 0, "itens_acionados_pelo_mouse": 0}
+    ctx, fail, started = [""], [None], time.perf_counter()
+    real = (copy_text, open_path, filedialog.askdirectory, installer.install, installer.uninstall)
+    paths = (app.var_game.get(), app.var_depot.get())
+    screens = ("menu", "options", "guide", "installing", "done", "error", "log")
 
-        def heading(kind, glyph, title, subtitle, done=()):
-            Dot(top, kind, glyph, size=54, font=F["glyph_big"]).pack()
-            text_label(top, text=title, font=F["big"], fg=TEXT, bg=BG).pack(pady=(px(8), 0))
-            text_label(top, text=subtitle, font=F["ui"], fg=MUTED, bg=BG, justify="center",
-                       wraplength=width - px(60)).pack(pady=(px(2), 0))
-            if done:
-                row = tk.Frame(top, bg=BG)
-                row.pack(pady=(px(10), 0))
-                for name in done:
-                    Chip(row, "ok", "✓  " + name).pack(side="left", padx=px(3))
+    def problem(text):
+        errors.append(f"[{ctx[0]}] {text}")
 
-        def box(title, color=TEXT):
-            card = Card(view)
-            card.pack(fill="x", pady=(px(14), 0))
-            text_label(card.body, text=title, font=F["ui_b"], fg=color, bg=CARD).pack(anchor="w")
-            return card.body
+    user32 = ctypes.windll.user32
+    root_hwnd = user32.GetParent(app.winfo_id()) or app.winfo_id()
+    app.tk.eval("set ::ptbr_bells 0; rename bell ::ptbr_real_bell; "
+                "proc bell args { incr ::ptbr_bells; error {o som de aviso foi chamado} }")
+    real_bell = tk.Misc.bell
 
-        def paragraph(body, text, color=MUTED, top_pad=5):
-            text_label(body, text=text, font=F["ui"], fg=color, bg=CARD, justify="left", anchor="w",
-                     wraplength=wrap).pack(anchor="w", fill="x", pady=(px(top_pad), 0))
+    def no_bell(*_args, **_kw):
+        app.tk.eval("incr ::ptbr_bells")
+        raise AssertionError("bell() foi chamado")
 
-        def bullets(body, lines, color=TEXT, font="ui", gap=6):
-            for line in lines:
-                row = tk.Frame(body, bg=CARD)
-                row.pack(fill="x", pady=(px(gap), 0))
-                text_label(row, text="•", font=F["ui_b"], fg=GREEN, bg=CARD).pack(side="left", anchor="n")
-                text_label(row, text=line, font=F[font], fg=color, bg=CARD, justify="left", anchor="w",
-                           wraplength=wrap - px(18)).pack(side="left", padx=(px(8), 0))
+    tk.Misc.bell = no_bell
 
-        self._details_button(buttons).pack(side="right")
-        if error is None:
-            Button(buttons, "Voltar", self._show_main, kind="ghost", height=32, padx=12).pack(side="right")
+    def input_ok():
+        """O que faria um clique so dar o som de erro do Windows, ou nao chegar ao item."""
+        if not user32.IsWindowEnabled(root_hwnd):
+            problem("a janela ficou desligada: um clique so faria o som de erro do Windows")
+        if app.grab_current() is not None:
+            problem("ficou um grab preso")
+        if int(app.tk.eval("set ::ptbr_bells")):
+            app.tk.eval("set ::ptbr_bells 0")
+            problem("a janela tocou o som de aviso")
+        if any(isinstance(child, tk.Toplevel) for child in app.winfo_children()):
+            problem("ha uma janela extra por cima")
+        if app.hidden and user32.IsWindowVisible(root_hwnd):
+            problem("a janela do teste escondido foi mostrada")
 
-        if error is None and action == "install":
-            result = result or {}
-            warnings = int(result.get("warnings", 0))
-            done = ["Dublagem", "Vídeos", "Menus"] + (["Legendas"] if result.get("subtitles", True) else []) \
-                + (["Lanterna"] if result.get("ue4ss") else [])
-            heading("ok", "✓", "Instalação concluída!",
-                    "O mod já está no seu jogo." + (" Terminou com um aviso: veja os Detalhes." if warnings else ""),
-                    done)
-            body = box("Falta um passo (uma vez só)", YELLOW)
-            paragraph(body, "Na Steam, clique com o botão direito em Poppy Playtime > Propriedades > Geral > "
-                            "Opções de inicialização e escreva:")
-            CodeBox(body, installer.CULTURE_OPTION).pack(fill="x", pady=(px(8), 0))
-            paragraph(body, "Sem isso os textos ficam em inglês (a dublagem e os vídeos já saem em português).",
-                      FAINT, 8)
-            notes = ["Os vídeos originais ficaram guardados na pasta PTBR_Backup, dentro da pasta do jogo.",
-                     "Para recuperar espaço, você já pode apagar a pasta depot_1817491 (cerca de 9 GB).",
-                     "Para desfazer tudo, abra este instalador e clique em Desinstalar."]
-            if result.get("ue4ss"):
-                notes.insert(0, "Teclas: F = lanterna, F8 = limite de FPS, F10 = console do jogo.")
-            bullets(box("Bom saber"), notes, MUTED, "small", 4)
-            Button(buttons, "▶  Jogar", self._play, kind="primary", height=42, minwidth=150,
-                   font=F["btn_big"]).pack(side="left")
-            Button(buttons, "Abrir pasta do jogo", self._open_game_folder, kind="secondary",
-                   height=42).pack(side="left", padx=(px(10), 0))
-            Button(buttons, "Fechar", self._on_close, kind="secondary", height=42,
-                   minwidth=100).pack(side="left", padx=(px(10), 0))
-        elif error is None:
-            warnings = int((result or {}).get("warnings", 0))
-            heading("ok", "✓", "Desinstalação concluída",
-                    "O mod foi removido e os vídeos originais voltaram para o lugar."
-                    + ("\nTerminou com um aviso: veja os Detalhes." if warnings else ""))
-            body = box("Só mais um detalhe", YELLOW)
-            paragraph(body, "Na Steam, apague o texto abaixo das Opções de inicialização do jogo "
-                            "(botão direito em Poppy Playtime > Propriedades > Geral):")
-            CodeBox(body, installer.CULTURE_OPTION, copy=False).pack(fill="x", pady=(px(8), 0))
-            Button(buttons, "Fechar", self._on_close, kind="primary", height=42, minwidth=150,
-                   font=F["btn_big"]).pack(side="left")
-            Button(buttons, "Abrir pasta do jogo", self._open_game_folder, kind="secondary",
-                   height=42).pack(side="left", padx=(px(10), 0))
+    def fake_job(*_args, progress=None, status=None, **_kw):
+        count["trabalhos"] += 1
+        for i in range(1, 5):
+            if status:
+                status(f"Teste {i}/4…")
+            if progress:
+                progress(i / 4)
+        if fail[0] is not None:
+            raise fail[0]
+        return {"subtitles": True, "warnings": 0, "ue4ss": False}
+
+    copy_text = lambda _widget, _text: effects.append("copiar")                      # noqa: E731
+    open_path = lambda _target: effects.append("abrir") or True                      # noqa: E731
+    filedialog.askdirectory = lambda **_kw: effects.append("procurar") or ""
+    installer.install = installer.uninstall = fake_job
+    app.destroy = lambda: effects.append("fechar")          # SAIR e o X nao fecham a janela durante o passe
+    app.report_callback_exception = lambda exc, val, tb: problem(
+        "excecao: " + "".join(traceback.format_exception(exc, val, tb))[-900:])
+
+    def pump(ms=0):
+        end = time.perf_counter() + ms / 1000.0
+        while True:
+            app.update()
+            if time.perf_counter() >= end:
+                return
+            time.sleep(0.005)
+
+    def do(what, func=None):
+        """Uma acao; depois dela a janela tem de continuar coerente."""
+        ctx[0] = what
+        count["passos"] += 1
+        try:
+            if func is not None:
+                func()
+            app.update()
+        except Exception:
+            problem("excecao: " + traceback.format_exc()[-900:])
+        if any(item is None for item in app.items):
+            problem("ha um item vazio na lista")
+        if app.sel is not None and app.sel not in app.items:
+            problem("o item escolhido nao esta mais na tela")
+        if app.screen not in screens:
+            problem(f"tela desconhecida: {app.screen!r}")
+        input_ok()
+
+    def move(x, y):
+        count["mouse_passando"] += 1
+        c.event_generate("<Motion>", x=x, y=y)
+
+    def click(x, y):
+        count["cliques"] += 1
+        c.event_generate("<Motion>", x=x, y=y)
+        c.event_generate("<Button-1>", x=x, y=y)
+        c.event_generate("<ButtonRelease-1>", x=x, y=y)
+
+    def center(item):
+        return (item.hit[0] + item.hit[2]) // 2, (item.hit[1] + item.hit[3]) // 2
+
+    def key(step=None, name=None):
+        count["teclas"] += 1
+        if name == "ok":
+            app._key_ok()
+        elif name == "esc":
+            app._key_esc()
+        elif app.sel is not None and app.sel.kind == "entry":
+            app._entry_nav(step)                            # dentro de um campo, as setas sao do proprio campo
         else:
-            title, tips, howto = explain_error(error)
-            partial = isinstance(error, installer.UE4SSFailed)
-            message = str(error) if isinstance(error, installer.InstallError) else f"{type(error).__name__}: {error}"
-            heading("warn" if partial else "bad", "!" if partial else "✕", title,
-                    "Nada foi perdido. Veja abaixo o que aconteceu e como resolver." if not partial else
-                    "O principal deu certo. Veja abaixo como resolver o que faltou.")
-            body = box("O que aconteceu")
-            paragraph(body, message if len(message) <= 420 else message[:420] + "… (o texto completo está nos Detalhes)")
-            body = box("O que fazer")
-            bullets(body, tips)
-            Button(buttons, "Voltar e tentar de novo", self._show_main, kind="primary", height=42,
-                   font=F["btn_big"]).pack(side="left")
-            if howto:
-                Button(buttons, "Como baixar a versão dublada", self._show_howto, kind="secondary",
-                       height=42).pack(side="left", padx=(px(10), 0))
-            else:
-                Button(buttons, "Pedir ajuda", lambda: open_path(REPO_URL + "/issues"), kind="secondary",
-                       height=42).pack(side="left", padx=(px(10), 0))
+            app._key_nav(step, tab=name == "tab")
+
+    def settle(was_busy=False):
+        end = time.perf_counter() + 20
+        while ((app.busy and not was_busy) or app.detecting) and time.perf_counter() < end:
+            app.update()
+            time.sleep(0.01)
+        if (app.busy and not was_busy) or app.detecting:
+            problem("o trabalho de teste nao terminou")
+        pump()
+
+    def reset():
+        app._close_modal(None, notify=False)
+        app.busy, app._ret, app.log_visible, fail[0] = False, None, False, None
+        app.var_subs.set(True)
+        app.var_ue4ss.set(False)
+        if (app.var_game.get(), app.var_depot.get()) != paths:
+            app.var_game.set(paths[0])
+            app.var_depot.set(paths[1])
+        app._refresh_paths()
+
+    def show(name, glitch, **kw):
+        app._show(name, glitch=glitch, **kw)
+
+    def working(glitch, action, details):
+        app.busy, app.log_visible, app.status_text = True, details, "Teste 2/4…"
+        app._set_progress(0.4, instant=True)
+        show("installing", glitch, action=action)
+
+    long_error = installer.InstallError("Falha de teste. " + "Um texto comprido de teste. " * 30)
+    scenes = [
+        ("menu", lambda g: show("menu", g)),
+        ("opcoes", lambda g: (show("menu", False), app._open("options", glitch=g))),
+        ("guia", lambda g: (show("menu", False), app._open("guide", glitch=g))),
+        ("instalando", lambda g: working(g, "install", False)),
+        ("instalando+detalhes", lambda g: working(g, "install", True)),
+        ("desinstalando", lambda g: working(g, "uninstall", False)),
+        ("concluido", lambda g: show("done", g, action="install", result={"subtitles": True, "warnings": 1, "ue4ss": True})),
+        ("concluido-sem-legendas", lambda g: show("done", g, action="install",
+                                                  result={"subtitles": False, "warnings": 0, "ue4ss": False})),
+        ("apagado", lambda g: show("done", g, action="uninstall", result={"warnings": 0})),
+        ("erro", lambda g: show("error", g, action="install", error=long_error, result=None)),
+        ("erro-inesperado", lambda g: show("error", g, action="uninstall", error=RuntimeError("falha de teste"), result=None)),
+        ("erro-jogo-aberto", lambda g: show("error", g, action="install", error=installer.GameRunning(), result=None)),
+        ("erro-lanterna", lambda g: show("error", g, action="install", error=installer.UE4SSFailed("Falha de teste."),
+                                         result={"subtitles": True, "warnings": 0, "ue4ss": False})),
+        ("detalhes", lambda g: (show("done", False, action="install", result={}), app._open("log", glitch=g))),
+        ("pergunta", lambda g: (show("menu", g), app._uninstall())),
+        ("aviso-ocupado", lambda g: (working(g, "install", False), app._on_close())),
+        ("aviso", lambda g: (show("menu", g), app._notice("AVISO DE TESTE", "Texto de teste do quadro de aviso."))),
+    ]
+    grid = [(x, y) for y in range(px(6), H, px(64)) for x in range(px(6), W, px(88))]
+    edges = [(0, 0), (W - 1, 0), (0, H - 1), (W - 1, H - 1), (W // 2, 0), (W // 2, H - 1), (0, H // 2), (W - 1, H // 2),
+             (-5, -5), (W + 20, H + 20), (-200, H // 2), (W // 2, -200)]
+
+    def open_scene(name, setup, glitch):
+        do(f"{name}: abrir" + (" (com chuvisco)" if glitch else ""), lambda: (reset(), setup(glitch)))
+
+    def use_entry(item, how):
+        widget = item.widget
+        if how == "mouse":
+            widget.event_generate("<Button-1>", x=6, y=6)
+            widget.event_generate("<ButtonRelease-1>", x=6, y=6)
+        else:
+            app._select(item)
+        widget.event_generate("<FocusIn>")
+        app._entry_focus(item.key[len("field_"):])
+        widget.insert("end", "x")                           # digitar muda o estado da pasta...
+        pump(320)
+        widget.delete(len(widget.get()) - 1, "end")         # ...e apagar traz de volta
+        pump(320)
+        app._entry_nav(1)
+        app._entry_nav(-1)
+
+    def walk_modal(label):
+        """Com um quadro aberto: nada do que esta por baixo responde, e clicar fora nao o fecha."""
+        under = [center(item) for item in app._modal["saved"][0] if item.hit]
+        do(f"{label}: quadro, mouse passando", lambda: [move(x, y) for x, y in grid + edges])
+        for x, y in under + edges + grid[::5]:
+            if app._item_at(x, y) is not None:
+                continue
+            state = (app.screen, len(effects))
+            do(f"{label}: quadro, clique fora em ({x}, {y})", lambda: click(x, y))
+            if app._modal is None or (app.screen, len(effects)) != state:
+                problem("um clique fora do quadro fez alguma coisa")
+                return
+        for step in (1, 1, 1, -1, -1, -1):
+            do(f"{label}: quadro, setas", lambda: key(step))
+
+    for seq in ("<Up>", "<Down>", "<Left>", "<Right>", "<Tab>", "<Shift-Tab>", "<Return>", "<KP_Enter>", "<space>", "<Escape>"):
+        if not app.bind(seq):
+            errors.append(f"tecla sem acao: {seq}")
+    for seq in ("<Motion>", "<Button-1>"):
+        if not c.bind(seq):
+            errors.append(f"mouse sem acao: {seq}")
+
+    try:
+        for name, setup in scenes:
+            open_scene(name, setup, False)
+            keys = [item.key for item in app.items if item.enabled]
+            # 1) teclado: da a volta inteira nos dois sentidos, com as setas e com o Tab
+            for step, tab in [(1, None)] * (len(keys) + 2) + [(-1, None)] * (len(keys) + 2) + [(1, "tab"), (-1, "tab")]:
+                do(f"{name}: tecla {'para baixo' if step > 0 else 'para cima'}", lambda: key(step, tab))
+                if keys and (app.sel is None or not app.sel.enabled):
+                    problem("o teclado deixou a tela sem item escolhido")
+            # 2) mouse passando por tudo, 3) cliques nas areas vazias e nas bordas: nada pode acontecer
+            open_scene(name, setup, False)
+            do(f"{name}: mouse passando", lambda: [move(x, y) for x, y in grid + edges])
+            for x, y in grid + edges:
+                if app._item_at(x, y) is not None:
+                    continue
+                state = (app.screen, app._modal is None, len(effects))
+                do(f"{name}: clique no vazio em ({x}, {y})", lambda: click(x, y))
+                if (app.screen, app._modal is None, len(effects)) != state:
+                    problem("um clique no vazio fez alguma coisa")
+            if app._modal is not None:
+                walk_modal(name)
+            # 4) cada item, com o mouse e com o teclado, com a tela parada e no meio do chuvisco
+            for glitch in (False, True):
+                for item_key in keys:
+                    for how in ("mouse", "teclado"):
+                        open_scene(name, setup, glitch)
+                        item = app._item(item_key)
+                        label = f"{name}: {item_key} com o {how}" + (" no meio do chuvisco" if glitch else "")
+                        if item is None:
+                            ctx[0] = label
+                            problem("o item nao existe mais")
+                            continue
+                        was_busy, before, fired = app.busy, len(effects), []
+                        if item.kind == "entry":
+                            do(label, lambda: use_entry(item, how))
+                        elif how == "mouse":
+                            command = item.command
+                            if command is None:
+                                problem("o item nao tem acao")
+                                continue
+                            item.command = lambda command=command, fired=fired: (fired.append(1), command())[1]
+                            other = next((it for it in app.items if it is not item and it.enabled and it.kind != "entry"), None)
+                            if other is not None:
+                                app._select(other)          # o mouse tem de tirar a escolha daqui...
+                            do(label + " (passar o mouse)", lambda: move(*center(item)))
+                            if app.sel is not item:
+                                problem("passar o mouse nao escolheu o item")          # ...e trazer para o item
+                            do(label, lambda: click(*center(item)))
+                            if fired != [1]:
+                                problem(f"o clique acionou o item {len(fired)} vez(es), esperava 1")
+                            count["itens_acionados_pelo_mouse"] += len(fired)
+                        else:
+                            do(label, lambda: (app._select(item), key(name="ok")))
+                        settle(was_busy)
+                        reached[(name, item_key, how, glitch)] = (app.screen, app._modal is not None, effects[before:])
+                        if app._modal is not None:
+                            walk_modal(label)
+                        do(label + ", depois Esc", lambda: key(name="esc"))
+                        settle(app.busy)
+        # o caminho inteiro com o instalador de imitacao: da certo, da erro conhecido, da erro inesperado
+        for name, error, want in (("instalar ate o fim", None, "done"), ("instalar com erro", long_error, "error"),
+                                  ("instalar com erro inesperado", RuntimeError("falha de teste"), "error")):
+            open_scene("menu", scenes[0][1], False)
+            fail[0] = error
+            if app.game_ok and app.depot_ok:
+                do(name, lambda: click(*center(app._item("install"))))
+                settle()
+                if app.screen != want:
+                    problem(f"esperava a tela {want}, veio {app.screen}")
+        # para onde cada item principal tem de levar
+        ready = app.game_ok and app.depot_ok
+        expected = {("menu", "options"): ("options", False), ("menu", "howto"): ("guide", False),
+                    ("menu", "uninstall"): ("menu", True), ("opcoes", "back"): ("menu", False),
+                    ("guia", "back"): ("menu", False), ("guia", "again"): ("menu", False),
+                    ("detalhes", "back"): ("done", False), ("concluido", "details"): ("log", False),
+                    ("concluido", "menu"): ("menu", False), ("erro", "retry"): ("menu", False),
+                    ("erro", "details"): ("log", False), ("pergunta", "modal_CANCELAR"): ("menu", False),
+                    ("pergunta", "modal_DESINSTALAR"): ("done", False), ("aviso", "modal_ENTENDI"): ("menu", False),
+                    ("aviso-ocupado", "modal_ENTENDI"): ("installing", False),
+                    ("instalando", "details"): ("installing", False)}
+        if ready:
+            expected[("menu", "install")] = ("done", False)
+        for (name, item_key, how, glitch), got in reached.items():
+            want = expected.get((name, item_key))
+            if want is not None and got[:2] != want:
+                errors.append(f"{name}: {item_key} com o {how}{' no chuvisco' if glitch else ''} levou a {got[:2]}, esperava {want}")
+        used = {effect for value in reached.values() for effect in value[2]}
+        for effect in ("copiar", "abrir", "procurar", "fechar"):
+            if effect not in used:
+                errors.append(f"nenhum item chegou a acao '{effect}'")
+        missing = [key_ for key_ in expected if not any(k[:2] == key_ for k in reached)]
+        if missing:
+            errors.append(f"itens esperados que nao apareceram: {missing}")
+    except Exception:
+        problem("o passe parou: " + traceback.format_exc()[-1200:])
+    finally:
+        copy_text, open_path, filedialog.askdirectory, installer.install, installer.uninstall = real
+        del app.destroy, app.report_callback_exception
+        tk.Misc.bell = real_bell
+        with contextlib.suppress(Exception):
+            app.tk.eval("rename bell {}; rename ::ptbr_real_bell bell")
+    summary = {"ok": not errors, "version": __version__, "frozen": bool(getattr(sys, "frozen", False)),
+               "escondido": bool(app.hidden), "janela_ligada": bool(user32.IsWindowEnabled(root_hwnd)),
+               "segundos": round(time.perf_counter() - started, 1),
+               "telas": len(scenes), "itens_acionados": len(reached), **count,
+               "efeitos_imitados": {effect: sum(value[2].count(effect) for value in reached.values())
+                                    for effect in ("copiar", "abrir", "procurar", "fechar")},
+               "erros": errors[:40], "total_de_erros": len(errors)}
+    with open(os.path.join(out_dir, "walk.json"), "w", encoding="utf-8") as f:
+        json.dump(summary, f, ensure_ascii=False, indent=2)
+    return 0 if not errors else 1
 
 
 def _run_gui(args) -> int:
@@ -1513,7 +2065,7 @@ def _run_gui(args) -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     app = App(args)
     app.mainloop()
-    return 0
+    return int(getattr(app, "walk_code", 0))
 
 
 def main(argv=None) -> int:
@@ -1526,15 +2078,24 @@ def main(argv=None) -> int:
     ap.add_argument("--selftest-ue4ss", action="store_true")
     ap.add_argument("--selftest-ue4ss-zip")
     ap.add_argument("--selftest-auto", choices=("install", "uninstall"))
-    ap.add_argument("--selftest-show", choices=("howto", "log", "confirm"))
+    ap.add_argument("--selftest-show", choices=("options", "howto", "log", "confirm"))
     ap.add_argument("--selftest-dock", choices=("bottom", "right"))
     ap.add_argument("--selftest-scale", type=float)
     ap.add_argument("--selftest-no-detect", action="store_true")
+    ap.add_argument("--selftest-no-fx", action="store_true")
+    ap.add_argument("--selftest-slow", type=float)
+    ap.add_argument("--selftest-keys")
+    ap.add_argument("--selftest-pos")
+    ap.add_argument("--selftest-timeout", type=float)
+    ap.add_argument("--selftest-walk")
     ap.add_argument("--game")
     ap.add_argument("--depot")
     args, _ = ap.parse_known_args(argv)
     if args.selftest_out:
         return _selftest(args)
+    if args.selftest_target and args.selftest_pos == "off" and not os.environ.get(TEST_DESKTOP_ENV):
+        # teste escondido: reabre este programa na area de trabalho separada e espera o resultado
+        return _private_desktop_run(sys.argv[1:] if argv is None else list(argv), float(args.selftest_timeout or 90) + 20)
     return _run_gui(args)
 
 

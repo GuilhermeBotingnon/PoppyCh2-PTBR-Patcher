@@ -5,9 +5,10 @@
 .DESCRIPTION
     Empacota gui\app.py + a pasta patcher + o mod da lanterna num unico .exe, sem console.
     Dentro do .exe vao so o nosso codigo, as duas tabelas de patcher\data, o main.lua, o nosso
-    icone (assets\icon.ico, gui\img\logo_*.png: arte propria) e o Python com as bibliotecas
-    (tkinter, pycryptodome, fonttools, skia-pathops). Nenhum arquivo do jogo e nenhuma chave
-    entram nele: tudo isso continua sendo lido do PC do usuario na hora de instalar.
+    icone (assets\icon.ico: arte propria), a fonte VT323 da janela (assets\fonts, licenca OFL,
+    com o OFL.txt junto) e o Python com as bibliotecas (tkinter, pycryptodome, fonttools,
+    skia-pathops). Nenhum arquivo do jogo e nenhuma chave entram nele: tudo isso continua sendo
+    lido do PC do usuario na hora de instalar.
 
     O .exe sai com o icone e com as informacoes de versao (a de patcher\__init__.py) gravadas nele.
 
@@ -45,7 +46,7 @@ function Invoke-Py([string[]]$Arguments, [string]$What) {
 }
 
 foreach ($need in @('gui\app.py', 'patcher\installer.py', 'patcher\data\subs_map.json', 'patcher\data\locres_edits.json', 'mods\PTFlashlight\Scripts\main.lua',
-                    'assets\icon.ico', 'gui\img\logo_48.png', 'gui\img\logo_60.png', 'gui\img\logo_72.png', 'gui\img\logo_96.png')) {
+                    'assets\icon.ico', 'assets\fonts\VT323-Regular.ttf', 'assets\fonts\OFL.txt')) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $need) -PathType Leaf)) { throw "Arquivo nao encontrado: $need" }
 }
 
@@ -100,7 +101,8 @@ $pyiArgs = @('-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--wind
              '--add-data', ((Join-Path $root 'patcher\data') + ';patcher\data'),
              '--add-data', ((Join-Path $root 'mods\PTFlashlight\Scripts\main.lua') + ';mods\PTFlashlight\Scripts'),
              '--add-data', ((Join-Path $root 'assets\icon.ico') + ';assets'),
-             '--add-data', ((Join-Path $root 'gui\img') + ';gui\img'))
+             '--add-data', ((Join-Path $root 'assets\fonts\VT323-Regular.ttf') + ';assets\fonts'),
+             '--add-data', ((Join-Path $root 'assets\fonts\OFL.txt') + ';assets\fonts'))
 foreach ($m in $exclude) { $pyiArgs += @('--exclude-module', $m) }
 $pyiArgs += (Join-Path $root 'gui\app.py')
 

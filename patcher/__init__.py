@@ -3,4 +3,4 @@
 This package contains code and small tables of asset paths / row numbers / our own UI labels only.
 It contains no game audio, text, fonts, assets or encryption key.
 """
-__version__ = "1.1.0"
+__version__ = "1.2.0"
