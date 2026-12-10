@@ -237,9 +237,13 @@ def write_and_verify(files: dict, stage_dir: Path, pak_path: Path, log) -> dict:
     return info
 
 
-def build(game_dir, depot_dir, out_dir=None, work_dir=None, keep_work=False, log=print, detail=lambda *a: None) -> dict:
+def build(game_dir, depot_dir, out_dir=None, work_dir=None, keep_work=False, log=print, detail=lambda *a: None,
+          subtitles=True) -> dict:
     """Run every step. `out_dir=None` is a dry run: the pak is built and verified in the work
-    directory and then discarded. Returns the build report."""
+    directory and then discarded. Returns the build report.
+
+    `subtitles=False` leaves the subtitle cues out of the audio assets and does not create the
+    subtitle font asset (so the Engine.ini line is not needed either); everything else is the same."""
     game = resolve_root(game_dir, STEAM_PAK, "jogo (Steam)")
     depot = resolve_root(depot_dir, DEPOT_PAK, "depot 2024")
     if game.resolve() == depot.resolve():
@@ -264,12 +268,19 @@ def build(game_dir, depot_dir, out_dir=None, work_dir=None, keep_work=False, log
         wave_files, durations = stage_waves(dub, steam, log)
         files.update(wave_files)
         log("[3/6] Legendas")
-        cues = stage_subtitles(dub, files, durations, log)
+        if subtitles:
+            cues = stage_subtitles(dub, files, durations, log)
+        else:
+            cues = 0
+            log("  legendas desligadas: os audios ficam sem marcacoes de legenda")
         log("[4/6] Textos da interface")
         stage_localization(dub, files, log)
         log("[5/6] Fontes")
         stage_font(dub, steam, files, log, detail)
-        stage_subtitle_font(steam, files, log)
+        if subtitles:
+            stage_subtitle_font(steam, files, log)
+        else:
+            log("  fonte das legendas: nao criada (legendas desligadas)")
         log("[6/6] Pak")
         info = write_and_verify(files, work / "stage", pak_path, log)
         report = {
@@ -279,9 +290,11 @@ def build(game_dir, depot_dir, out_dir=None, work_dir=None, keep_work=False, log
             "pak_sha256": _sha256(pak_path.read_bytes()),
             "mount": MOUNT,
             "waves": len(durations),
+            "subtitles": bool(subtitles),
             "subtitle_cues": cues,
             "subtitle_font": {"object_path": subfont.OBJECT_PATH, "size": subfont.SIZE,
-                              "engine_ini": "[/Script/Engine.Engine] SubtitleFontName=" + subfont.OBJECT_PATH},
+                              "engine_ini": "[/Script/Engine.Engine] SubtitleFontName=" + subfont.OBJECT_PATH}
+                             if subtitles else None,
             "files": {rel: {"size": len(data), "sha256": _sha256(data)} for rel, data in sorted(files.items())},
         }
         if out_dir is not None:

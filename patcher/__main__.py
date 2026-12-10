@@ -4,6 +4,7 @@
                             --depot <pasta "depot_1817491" baixada com download_depot>
                             --out   <pasta de saida, fora da pasta do jogo>
     python -m patcher build --game ... --depot ... --dry-run      (build + verify, keep nothing)
+    python -m patcher build ... --no-subtitles                    (no subtitle cues, no subtitle font)
     python -m patcher check --game ... --depot ...                (paths, key and pak indices only)
 
 Nothing here writes to the game folder: installing the result is instalar.ps1's job.
@@ -34,6 +35,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--work", help="pasta de trabalho (padrao: pasta temporaria, apagada no final)")
     b.add_argument("--keep-work", action="store_true", help="nao apagar a pasta de trabalho (arquivos intermediarios)")
     b.add_argument("--verbose", action="store_true", help="mostrar detalhes (ex.: cada letra adicionada na fonte)")
+    b.add_argument("--no-subtitles", action="store_true",
+                   help="gera o pak sem as legendas nas falas e sem a fonte das legendas")
 
     c = sub.add_parser("check", help="confere as pastas, encontra a chave e abre os dois paks; nao grava nada")
     paths(c)
@@ -60,7 +63,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         detail = (lambda m: log("    " + m)) if args.verbose else (lambda m: None)
         pipeline.build(args.game, args.depot, None if args.dry_run else args.out,
-                       work_dir=args.work, keep_work=args.keep_work, log=log, detail=detail)
+                       work_dir=args.work, keep_work=args.keep_work, log=log, detail=detail,
+                       subtitles=not args.no_subtitles)
         return 0
     except (PatchError, uepak.PakError, keyfinder.KeyNotFound) as exc:
         print(f"ERRO: {exc}", file=sys.stderr)

@@ -37,7 +37,8 @@ O resultado é um arquivo extra (`pakchunk99-WindowsNoEditor_P.pak`) na pasta do
 - Windows 10 ou 11 e o **Poppy Playtime Chapter 2** instalado pela Steam.
 - **Python 3.10 ou mais novo** (<https://www.python.org/downloads/>; na instalação marque
   *Add python.exe to PATH*). O instalador roda `pip install -r requirements.txt`, que instala
-  três pacotes no seu Python: `pycryptodome`, `fonttools` e `skia-pathops`.
+  três pacotes no seu Python: `pycryptodome`, `fonttools` e `skia-pathops`. (Quem usa o
+  [instalador .exe](#instalador-exe) não precisa do Python.)
 - Cerca de **10 GB livres** no disco onde a Steam está instalada (para o build de 2024, que
   pode ser apagado depois) e cerca de 1 GB no disco do jogo (backup dos vídeos originais).
 - Internet para baixar o build de 2024 e os pacotes do Python.
@@ -113,6 +114,51 @@ Opções úteis:
 
 Depois de instalar você pode apagar a pasta `depot_1817491` para recuperar o espaço. Se um dia
 precisar reinstalar o mod, será preciso baixá-la de novo.
+
+## Instalador .exe
+
+Quem prefere uma janela em vez do PowerShell pode usar o `PoppyCh2_PTBR_Instalador.exe` no lugar
+do Passo 2. Ele faz o mesmo que o `instalar.ps1` e o `desinstalar.ps1` e já traz o Python e as
+bibliotecas dentro: não é preciso instalar nada. O Passo 1 (baixar o build de 2024) e o Passo 3
+(`-culture=pt`) continuam valendo. O `.exe` não fica neste repositório: ele é distribuído à
+parte ou gerado com o `build_exe.ps1` (veja abaixo).
+
+1. **Feche o jogo** e abra o `PoppyCh2_PTBR_Instalador.exe`. Ele leva alguns segundos para abrir.
+2. Confira as duas pastas. O instalador acha sozinho a pasta do jogo e a do depot de 2024; use
+   **Procurar...** para trocar. O botão **Como baixar a versão dublada** mostra o Passo 1.
+3. Escolha o que instalar:
+   - **Dublagem e textos PT-BR**: sempre instalado (áudios, vídeos, menus e a fonte do menu).
+   - **Legendas nas falas**: vem marcado. Desmarcado, o pak é gerado sem as legendas e sem a
+     fonte das legendas, e a linha do `Engine.ini` não é gravada (se uma instalação anterior a
+     gravou, ela é retirada).
+   - **Lanterna (UE4SS) — tecla F**: baixa o UE4SS v4.0.0 do GitHub oficial, confere o SHA-256
+     e instala o mod `PTFlashlight`, como a opção `-UE4SS` do script.
+4. Clique em **Instalar** e acompanhe pela barra e pelo quadro de mensagens. No final, faça o
+   Passo 3.
+
+O botão **Desinstalar** desfaz tudo, como o `desinstalar.ps1`. Os dois caminhos gravam o mesmo
+registro (`PTBR_Backup\ptbr_install.json`), então dá para instalar por um e desinstalar pelo
+outro. O instalador se recusa a trabalhar com o jogo aberto.
+
+**Antivírus.** O `.exe` é feito com o [PyInstaller](https://pyinstaller.org/), não tem assinatura
+digital e é um arquivo novo e pouco baixado. Programas assim são marcados por engano com
+frequência: o Windows pode mostrar "O Windows protegeu o computador" (clique em *Mais informações*
+> *Executar assim mesmo*) e alguns antivírus podem acusar um falso positivo ou colocar o arquivo
+em quarentena. O `.exe` não contém nenhum arquivo do jogo nem a chave, só o nosso código, as duas
+tabelas de `patcher\data`, o `main.lua` e o Python com as bibliotecas. Se você não quiser confiar
+num executável, use os scripts (Passo 2), que são texto e fazem a mesma coisa, ou gere o `.exe`
+você mesmo.
+
+**Gerar o .exe.** Com o Python 3.10+ de 64 bits (o instalador padrão do python.org, que já traz
+o tkinter):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .uild_exe.ps1
+```
+
+O script instala o PyInstaller e as dependências com o `pip` e grava
+`dist\PoppyCh2_PTBR_Instalador.exe` (cerca de 17 MB), mostrando o tamanho e o SHA-256. As pastas
+`dist\` e `build\` não entram no repositório.
 
 ## Passo 3: ligar o português no jogo
 
@@ -207,7 +253,8 @@ Os três pacotes do Python não são removidos; se quiser, use
 ## Como funciona (resumo técnico)
 
 Tudo roda localmente; `python -m patcher build --game ... --depot ... --out ...` faz só a parte
-de gerar o pak e nunca escreve na pasta do jogo (`--dry-run` gera, confere e descarta).
+de gerar o pak e nunca escreve na pasta do jogo (`--dry-run` gera, confere e descarta;
+`--no-subtitles` gera o pak sem as legendas e sem a fonte das legendas).
 
 1. **Chave dos paks.** Os `.pak` do jogo são cifrados. A chave não está neste pacote: o patcher
    procura, no executável **do seu** build de 2024, o trecho de código que monta a chave (uma
@@ -232,7 +279,10 @@ Estrutura do pacote:
 
 ```
 instalar.ps1  desinstalar.ps1  requirements.txt  LEIAME.md  LICENSE
+build_exe.ps1       gera o instalador .exe com o PyInstaller
+guipp.py          a janela do instalador .exe (tkinter)
 patcher\            código Python (chave, leitura dos paks, áudio, legendas, textos, fontes, pak)
+patcher\installer.py  instalar / desinstalar em Python (a mesma lógica dos scripts; usado pela janela)
 patcher\data\       subs_map.json (caminhos + números de linha), locres_edits.json (rótulos)
 mods\PTFlashlight\  o mod Lua da lanterna
 ```
