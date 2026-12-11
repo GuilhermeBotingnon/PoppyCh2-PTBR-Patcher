@@ -9,6 +9,8 @@
     com o OFL.txt junto) e o Python com as bibliotecas (tkinter, pycryptodome, fonttools,
     skia-pathops). Nenhum arquivo do jogo e nenhuma chave entram nele: tudo isso continua sendo
     lido do PC do usuario na hora de instalar.
+    O modo de teste da janela (gui\devtools.py) tambem fica de fora: o .exe so tem a conferencia
+    do pak, sem janela (--selftest-out).
 
     O .exe sai com o icone e com as informacoes de versao (a de patcher\__init__.py) gravadas nele.
 
@@ -92,6 +94,9 @@ Set-Content -LiteralPath $versionFile -Value $versionText -Encoding ASCII
 # para o .exe ter o mesmo conteudo em qualquer PC onde for gerado.
 $exclude = @('numpy', 'scipy', 'matplotlib', 'PIL', 'lxml', 'sympy', 'pandas', 'brotli', 'brotlicffi', 'zopfli',
              'unicodedata2', 'uharfbuzz', 'reportlab', 'IPython', 'pytest', 'setuptools', 'pkg_resources')
+# O modulo de desenvolvimento da janela (gui\devtools.py: modo de teste) nunca entra no .exe. O gui\app.py
+# nao o importa; a exclusao aqui e uma segunda garantia.
+$exclude += 'devtools'
 $pyiArgs = @('-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--windowed', '--noupx',
              '--name', $ExeName,
              '--icon', (Join-Path $root 'assets\icon.ico'),

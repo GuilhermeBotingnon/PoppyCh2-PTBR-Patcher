@@ -137,22 +137,34 @@ o tkinter que já vem com o Python; se a fonte não puder ser carregada, ela usa
 
 Para abrir a janela direto do código, sem gerar o `.exe`: `python gui\app.py`.
 
-O instalador aceita opções de teste, que nunca tocam na pasta do jogo (a lista completa está no
-começo de `gui\app.py`). As principais:
+O `.exe` (e o `gui\app.py`) tem uma única opção de teste, sem janela e sem tocar na pasta do jogo:
 
 | Opção | Para quê |
 | --- | --- |
-| `--selftest-out PASTA [--selftest-expect SHA256]` | sem janela: gera o pak com e sem legendas em `PASTA` e grava `selftest.json` |
-| `--selftest-out PASTA --selftest-target RAIZ --selftest-action install\|uninstall` | sem janela: instala ou desinstala numa pasta de teste `RAIZ` |
-| `--selftest-target RAIZ` | abre a janela em modo de teste: INSTALAR DUBLAGEM e DESINSTALAR trabalham em `RAIZ` |
-| `--selftest-target RAIZ --selftest-show options\|howto\|log\|confirm` | modo de teste: já abre nas opções, no guia, nos detalhes ou na pergunta do DESINSTALAR |
-| `--selftest-target RAIZ --selftest-keys "Down,400,Return"` | modo de teste: faz o que cada tecla da lista faria (um número é uma espera em ms) |
-| `--selftest-target RAIZ --selftest-slow MS` | modo de teste: atrasa a instalação (`MS` por 1%), para ver a barra andar |
-| `--selftest-no-fx` | sem animações (REC piscando, chuvisco na troca de tela) |
-| `--selftest-target RAIZ --selftest-pos off --selftest-auto install\|uninstall` | teste escondido: instala ou desinstala em `RAIZ` pela janela, sem mostrar nada na tela, e sai sozinho |
-| `--selftest-target RAIZ --selftest-pos off --selftest-walk PASTA` | teste escondido: passa por todas as telas e itens com mouse e teclado simulados e grava `walk.json` em `PASTA` (código de saída 0 = nenhum erro) |
+| `--selftest-out PASTA [--selftest-expect SHA256]` | gera o pak com e sem legendas em `PASTA`, relê os dois e grava `selftest.json` (código de saída 0 = tudo certo) |
 
-O teste escondido (`--selftest-pos off`) reabre o programa numa área de trabalho do Windows separada,
+### Modo de teste da janela (só no código)
+
+O modo de teste da janela fica em `gui\devtools.py`, um módulo de desenvolvimento que **não vai no
+`.exe`**: o `gui\app.py` não o importa e o `build_exe.ps1` o exclui. Qualquer outra opção
+`--selftest-...` passada ao `.exe` ou ao `gui\app.py` é recusada (código de saída 2), sem abrir a janela.
+
+Ele sempre trabalha numa pasta de teste (`--selftest-target RAIZ`, uma pasta fora da Steam com a
+estrutura da pasta do jogo) e barra qualquer instalação fora dela. A lista completa das opções está
+no começo do arquivo. As principais:
+
+| Comando | Para quê |
+| --- | --- |
+| `python gui\devtools.py --selftest-target RAIZ` | abre a janela em modo de teste: INSTALAR DUBLAGEM e DESINSTALAR trabalham em `RAIZ` |
+| `... --selftest-show options\|howto\|log\|confirm` | já abre nas opções, no guia, nos detalhes ou na pergunta do DESINSTALAR |
+| `... --selftest-keys "Down,400,Return"` | faz o que cada tecla da lista faria (um número é uma espera em ms) |
+| `... --selftest-slow MS` | atrasa a instalação (`MS` por 1%), para ver a barra andar |
+| `... --selftest-no-fx` | sem animações (REC piscando, chuvisco na troca de tela) |
+| `... --selftest-pos off --selftest-auto install\|uninstall` | teste escondido: instala ou desinstala em `RAIZ` pela janela, sem mostrar nada na tela, e sai sozinho |
+| `... --selftest-pos off --selftest-walk PASTA` | teste escondido: passa por todas as telas e itens com mouse e teclado simulados e grava `walk.json` em `PASTA` (código de saída 0 = nenhum erro) |
+| `... --selftest-out PASTA --selftest-action install\|uninstall` | sem janela: instala ou desinstala em `RAIZ` e grava `selftest.json` em `PASTA` |
+
+O teste escondido (`--selftest-pos off`) reabre o script numa área de trabalho do Windows separada,
 que nunca aparece: nada surge na tela nem na barra de tarefas, o foco de quem está usando o PC não
 muda, e o processo se encerra sozinho (com `--selftest-timeout S` como tempo máximo; o padrão é 90 s).
 
@@ -195,6 +207,7 @@ README.md  LEIAME.md  LICENSE  requirements.txt
 instalar.ps1  desinstalar.ps1   instalar / desinstalar pelo PowerShell
 build_exe.ps1                   gera o instalador .exe com o PyInstaller
 gui\app.py                      a janela do instalador .exe (tkinter)
+gui\devtools.py                 modo de teste da janela, só para desenvolvimento (não vai no .exe)
 patcher\                        código Python (chave, leitura dos paks, áudio, legendas, textos, fontes, pak)
 patcher\installer.py            instalar / desinstalar em Python (a mesma lógica dos scripts; usado pela janela)
 patcher\data\                   subs_map.json (caminhos + números de linha), locres_edits.json (rótulos)
